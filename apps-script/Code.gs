@@ -21,7 +21,8 @@ const CONFIG = {
     ATHLETES: 'Urheilijat',
     PROGRAMS: 'Runko_Ohjelmat',
     WORKOUTS: 'Yksiloidyt_Treenit',
-    LOGS: 'Treenilokit'
+    LOGS: 'Treenilokit',
+    PR_HISTORY: 'Ennatyshistoria'
   },
   GMAIL: {
     SOURCE_LABEL: 'TAK/Ohjelmat',
@@ -125,6 +126,9 @@ function routeRequest_(action, payload) {
 
     case 'updateMaxes':
       return jsonResponse_(handleUpdateMaxes_(user, payload));
+
+    case 'addPrRecord':
+      return jsonResponse_(handleAddPrRecord_(user, payload));
 
     case 'getCoachDashboard':
       return jsonResponse_(handleGetCoachDashboard_(user));
@@ -238,11 +242,14 @@ function handleGetAthleteDashboard_(user) {
       return String(b.suoritettu_pvm || '').localeCompare(String(a.suoritettu_pvm || ''));
     });
 
+  const myPrHistory = getAthletePrHistory_(myId);
+
   return {
     ok: true,
     user: sanitizeAthlete_(user),
     workouts: myWorkouts,
-    logs: myLogs
+    logs: myLogs,
+    pr_history: myPrHistory
   };
 }
 
@@ -347,12 +354,18 @@ function handleUpdateMaxes_(user, payload) {
     }
 
     const updates = payload.maxes && typeof payload.maxes === 'object' ? payload.maxes : payload;
+    const recordDate = String(
+      payload.pvm || Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd')
+    ).trim();
+    const recordNote = String(payload.huomio || 'Päivitetty profiilista').trim();
+    const changedMaxes = [];
 
     CONFIG.MAX_FIELDS.forEach(function (field) {
       if (!Object.prototype.hasOwnProperty.call(updates, field)) return;
       const colIdx = headers.indexOf(field);
       if (colIdx === -1) return;
 
+      const prevNum = toNumberOrEmpty_(data[targetRowNum - 1][colIdx]);
       const rawVal = updates[field];
       if (rawVal === '' || rawVal === null || rawVal === undefined) {
         sheet.getRange(targetRowNum, colIdx + 1).setValue('');
@@ -362,21 +375,164 @@ function handleUpdateMaxes_(user, payload) {
           throw new Error('Virheellinen maksimiarvo kentässä ' + field);
         }
         sheet.getRange(targetRowNum, colIdx + 1).setValue(num);
+        if (num > 0 && num !== prevNum) {
+          changedMaxes.push({ liike: field, tulos_kg: num });
+        }
       }
     });
 
-    // Luetaan päivitetty profiili takaisin
+    // Tallennetaan muuttuneet 1RM-tulokset automaattisesti Ennatyshistoria-välilehdelle
+    changedMaxes.forEach(function (item, idx) {
+      appendPrHistoryRow_({
+        athlete_id: String(user.athlete_id || '').trim(),
+        liike: item.liike,
+        toistot: '1RM',
+        tulos_kg: item.tulos_kg,
+        pvm: recordDate,
+        huomio: recordNote
+      }, idx + 1);
+    });
+
+    // Luetaan päivitetty profiili ja ennätyshistoria takaisin
     const refreshedRow = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES).filter(function (a) {
       return String(a.athlete_id || '').trim().toLowerCase() === myId;
     })[0];
 
     return {
       ok: true,
-      user: sanitizeAthlete_(refreshedRow)
+      user: sanitizeAthlete_(refreshedRow),
+      pr_history: getAthletePrHistory_(String(user.athlete_id || '').trim())
     };
   } finally {
     lock.releaseLock();
   }
+}
+
+function handleAddPrRecord_(user, payload) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const myId = String(user.athlete_id || '').trim();
+    const liike = String(payload.liike || '').trim();
+    const toistot = String(payload.toistot || '1RM').trim().toUpperCase();
+    const tulosKg = Number(String(payload.tulos_kg || '').replace(',', '.'));
+    const pvm = String(
+      payload.pvm || Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd')
+    ).trim();
+    const huomio = String(payload.huomio || '').trim();
+
+    if (!liike) {
+      return { ok: false, error: 'Valitse tai syötä liike.' };
+    }
+    if (isNaN(tulosKg) || tulosKg <= 0 || tulosKg > 500) {
+      return { ok: false, error: 'Syötä kelvollinen tulos kilogrammoina.' };
+    }
+
+    const record = appendPrHistoryRow_({
+      athlete_id: myId,
+      liike: liike,
+      toistot: toistot,
+      tulos_kg: tulosKg,
+      pvm: pvm,
+      huomio: huomio
+    }, 1);
+
+    let updatedUser = sanitizeAthlete_(user);
+    if (toistot === '1RM' && CONFIG.MAX_FIELDS.indexOf(liike) !== -1) {
+      const sheet = getSheetOrThrow_(CONFIG.SHEETS.ATHLETES);
+      const data = sheet.getDataRange().getValues();
+      const headers = data[0].map(function (h) { return String(h || '').trim(); });
+      const idColIdx = headers.indexOf('athlete_id');
+      const liftColIdx = headers.indexOf(liike);
+
+      if (idColIdx !== -1 && liftColIdx !== -1) {
+        for (let r = 1; r < data.length; r++) {
+          if (String(data[r][idColIdx] || '').trim().toLowerCase() === myId.toLowerCase()) {
+            const currentVal = Number(data[r][liftColIdx]) || 0;
+            if (payload.sync_max !== false && tulosKg >= currentVal) {
+              sheet.getRange(r + 1, liftColIdx + 1).setValue(tulosKg);
+            }
+            break;
+          }
+        }
+        const refreshedRow = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES).filter(function (a) {
+          return String(a.athlete_id || '').trim().toLowerCase() === myId.toLowerCase();
+        })[0];
+        if (refreshedRow) {
+          updatedUser = sanitizeAthlete_(refreshedRow);
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      record: record,
+      user: updatedUser,
+      pr_history: getAthletePrHistory_(myId)
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function getAthletePrHistory_(athleteId) {
+  const allPrs = readOptionalSheetAsObjects_(CONFIG.SHEETS.PR_HISTORY);
+  return allPrs
+    .filter(function (r) {
+      return String(r.athlete_id || '').trim() === athleteId;
+    })
+    .map(formatPrRow_)
+    .sort(function (a, b) {
+      return String(b.pvm || '').localeCompare(String(a.pvm || ''));
+    });
+}
+
+function appendPrHistoryRow_(entry, seq) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(CONFIG.SHEETS.PR_HISTORY);
+  if (!sheet) {
+    sheet = ss.insertSheet(CONFIG.SHEETS.PR_HISTORY);
+    sheet.appendRow(['pr_id', 'athlete_id', 'liike', 'toistot', 'tulos_kg', 'pvm', 'huomio']);
+  }
+
+  const headers = getHeaders_(sheet);
+  const stamp = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd-HHmmss');
+  const prId = 'PR-' + stamp + '-' + String(entry.athlete_id || '').toUpperCase() + '-' + (seq || 1);
+
+  const rowData = {
+    pr_id: prId,
+    athlete_id: entry.athlete_id,
+    liike: entry.liike,
+    toistot: entry.toistot || '1RM',
+    tulos_kg: entry.tulos_kg,
+    pvm: entry.pvm,
+    huomio: entry.huomio || ''
+  };
+
+  const orderedRow = headers.map(function (h) {
+    return rowData.hasOwnProperty(h) ? rowData[h] : '';
+  });
+  sheet.appendRow(orderedRow);
+  return formatPrRow_(rowData);
+}
+
+function readOptionalSheetAsObjects_(sheetName) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss.getSheetByName(sheetName)) return [];
+  return readSheetAsObjects_(sheetName);
+}
+
+function formatPrRow_(row) {
+  return {
+    pr_id: String(row.pr_id || '').trim(),
+    athlete_id: String(row.athlete_id || '').trim(),
+    liike: String(row.liike || '').trim(),
+    toistot: String(row.toistot || '1RM').trim(),
+    tulos_kg: toNumberOrEmpty_(row.tulos_kg),
+    pvm: String(row.pvm || '').trim(),
+    huomio: String(row.huomio || '').trim()
+  };
 }
 
 /* ============================================================================
@@ -395,6 +551,7 @@ function handleGetCoachDashboard_(user) {
   const allAthletes = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES);
   const allWorkouts = readSheetAsObjects_(CONFIG.SHEETS.WORKOUTS);
   const allLogs = readSheetAsObjects_(CONFIG.SHEETS.LOGS);
+  const allPrs = readOptionalSheetAsObjects_(CONFIG.SHEETS.PR_HISTORY);
 
   // Valmentaja näkee oman ryhmänsä (tai ryhmiensä) urheilijat
   const groupAthletes = allAthletes
@@ -429,13 +586,23 @@ function handleGetCoachDashboard_(user) {
       return String(b.suoritettu_pvm || '').localeCompare(String(a.suoritettu_pvm || ''));
     });
 
+  const groupPrHistory = allPrs
+    .filter(function (r) {
+      return Boolean(allowedIds[String(r.athlete_id || '').trim()]);
+    })
+    .map(formatPrRow_)
+    .sort(function (a, b) {
+      return String(b.pvm || '').localeCompare(String(a.pvm || ''));
+    });
+
   return {
     ok: true,
     coach: sanitizeAthlete_(user),
     group: String(user.ryhma || '').trim(),
     athletes: groupAthletes,
     workouts: groupWorkouts,
-    logs: groupLogs
+    logs: groupLogs,
+    pr_history: groupPrHistory
   };
 }
 

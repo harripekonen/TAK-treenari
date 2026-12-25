@@ -46,7 +46,9 @@
     user: null,
     workouts: [],
     logs: [],
-    coachData: null, // { group, athletes, workouts, logs }
+    prHistory: [],
+    prFilter: 'all',
+    coachData: null, // { group, athletes, workouts, logs, pr_history }
     activeTab: 'workouts',
     selectedWorkoutId: null,
     barWeight: Number(localStorage.getItem(STORAGE_KEYS.BAR_WEIGHT) || 20),
@@ -356,6 +358,10 @@
       return copy;
     };
 
+    if (!Array.isArray(db.pr_history)) {
+      db.pr_history = [];
+    }
+
     if (req.action === 'login' || req.action === 'getAthleteDashboard') {
       const workouts = db.workouts
         .filter((w) => w.athlete_id === user.athlete_id && w.tila === 'Julkaistu')
@@ -363,7 +369,10 @@
       const logs = db.logs
         .filter((l) => l.athlete_id === user.athlete_id)
         .sort((a, b) => String(b.suoritettu_pvm).localeCompare(String(a.suoritettu_pvm)));
-      return { ok: true, user: stripPin(user), workouts: workouts, logs: logs };
+      const prHistory = db.pr_history
+        .filter((r) => r.athlete_id === user.athlete_id)
+        .sort((a, b) => String(b.pvm).localeCompare(String(a.pvm)));
+      return { ok: true, user: stripPin(user), workouts: workouts, logs: logs, pr_history: prHistory };
     }
 
     if (req.action === 'saveWorkoutLog') {
@@ -389,13 +398,62 @@
 
     if (req.action === 'updateMaxes') {
       const updates = req.maxes || {};
+      const recordDate = req.pvm || todayIso();
+      const recordNote = req.huomio || 'Päivitetty profiilista';
       Object.keys(MAX_LABELS).forEach((field) => {
         if (Object.prototype.hasOwnProperty.call(updates, field)) {
-          user[field] = updates[field] === '' ? '' : Number(updates[field]);
+          const prevVal = Number(user[field]) || 0;
+          const nextVal = updates[field] === '' ? '' : Number(updates[field]);
+          user[field] = nextVal;
+          if (nextVal !== '' && nextVal > 0 && nextVal !== prevVal) {
+            db.pr_history.unshift({
+              pr_id: 'PR-' + Date.now() + '-' + field,
+              athlete_id: user.athlete_id,
+              liike: field,
+              toistot: '1RM',
+              tulos_kg: nextVal,
+              pvm: recordDate,
+              huomio: recordNote
+            });
+          }
         }
       });
       saveDemoDb(db);
-      return { ok: true, user: stripPin(user) };
+      const prHistory = db.pr_history
+        .filter((r) => r.athlete_id === user.athlete_id)
+        .sort((a, b) => String(b.pvm).localeCompare(String(a.pvm)));
+      return { ok: true, user: stripPin(user), pr_history: prHistory };
+    }
+
+    if (req.action === 'addPrRecord') {
+      const liike = String(req.liike || '').trim();
+      const toistot = String(req.toistot || '1RM').trim().toUpperCase();
+      const tulosKg = Number(req.tulos_kg);
+      const pvm = String(req.pvm || todayIso()).trim();
+      const huomio = String(req.huomio || '').trim();
+      if (!liike || isNaN(tulosKg) || tulosKg <= 0) {
+        throw new Error('Syötä liike ja kelvollinen tulos (kg).');
+      }
+      const rec = {
+        pr_id: 'PR-' + Date.now() + '-' + user.athlete_id.toUpperCase(),
+        athlete_id: user.athlete_id,
+        liike: liike,
+        toistot: toistot,
+        tulos_kg: tulosKg,
+        pvm: pvm,
+        huomio: huomio
+      };
+      db.pr_history.unshift(rec);
+      if (toistot === '1RM' && Object.prototype.hasOwnProperty.call(MAX_LABELS, liike)) {
+        if (tulosKg >= (Number(user[liike]) || 0)) {
+          user[liike] = tulosKg;
+        }
+      }
+      saveDemoDb(db);
+      const prHistory = db.pr_history
+        .filter((r) => r.athlete_id === user.athlete_id)
+        .sort((a, b) => String(b.pvm).localeCompare(String(a.pvm)));
+      return { ok: true, record: rec, user: stripPin(user), pr_history: prHistory };
     }
 
     if (req.action === 'getCoachDashboard') {
@@ -413,6 +471,9 @@
       const logs = db.logs
         .filter((l) => ids.has(l.athlete_id))
         .sort((a, b) => String(b.suoritettu_pvm).localeCompare(String(a.suoritettu_pvm)));
+      const prHistory = db.pr_history
+        .filter((r) => ids.has(r.athlete_id))
+        .sort((a, b) => String(b.pvm).localeCompare(String(a.pvm)));
 
       return {
         ok: true,
@@ -420,7 +481,8 @@
         group: user.ryhma,
         athletes: athletes,
         workouts: workouts,
-        logs: logs
+        logs: logs,
+        pr_history: prHistory
       };
     }
 
@@ -557,6 +619,7 @@
       state.user = athleteRes.user;
       state.workouts = athleteRes.workouts || [];
       state.logs = athleteRes.logs || [];
+      state.prHistory = athleteRes.pr_history || [];
 
       if (state.user.rooli === 'coach') {
         const coachRes = await apiCall('getCoachDashboard');
@@ -602,6 +665,7 @@
       state.user = athleteRes.user;
       state.workouts = athleteRes.workouts || [];
       state.logs = athleteRes.logs || [];
+      state.prHistory = athleteRes.pr_history || [];
 
       if (state.user.rooli === 'coach') {
         state.coachData = await apiCall('getCoachDashboard');
@@ -630,6 +694,7 @@
     state.user = null;
     state.workouts = [];
     state.logs = [];
+    state.prHistory = [];
     state.coachData = null;
     document.getElementById('login-pin').value = '';
     showLoginView();
@@ -1257,21 +1322,37 @@
     const container = document.getElementById('panel-profile');
     const u = state.user;
     const total = calcOlympicTotal(u);
+    const prList = Array.isArray(state.prHistory) ? state.prHistory : [];
+
+    // Etsitään kullekin 6 pääliikkeelle viimeisin 1RM-päivämäärä
+    const latestDateByField = {};
+    prList.forEach((r) => {
+      if (String(r.toistot || '1RM').toUpperCase() !== '1RM') return;
+      if (!latestDateByField[r.liike] && r.pvm) {
+        latestDateByField[r.liike] = r.pvm;
+      }
+    });
 
     const maxInputs = Object.keys(MAX_LABELS)
       .map((field) => {
+        const achievedDate = latestDateByField[field];
         return (
           '<div class="field" style="margin-bottom:0;">' +
             '<label for="max-' + field + '">' + escapeHtml(MAX_LABELS[field]) + ' (kg)</label>' +
             '<input id="max-' + field + '" name="' + field + '" type="number" step="0.5" min="0" max="400" class="tabular" value="' + escapeHtml(String(u[field] !== undefined && u[field] !== null ? u[field] : '')) + '">' +
+            (achievedDate
+              ? '<span class="max-date-hint tabular">Tehty ' + escapeHtml(formatDateFi(achievedDate)) + '</span>'
+              : '<span class="max-date-hint">Ei päivämäärää</span>') +
           '</div>'
         );
       })
       .join('');
 
+    const prSectionHtml = renderPrHistoryCardHtml(prList);
+
     container.innerHTML =
       '<div class="section-header">' +
-        '<div><h2>Oma profiili & maksimit</h2><p class="muted small">Päivitä 1RM-tulosennätyksesi, jotta tulevien ohjelmien kilot pysyvät ajan tasalla.</p></div>' +
+        '<div><h2>Oma profiili & maksimit</h2><p class="muted small">Päivitä 1RM-ennätykset päivämäärällä — jokainen muutos jää talteen ennätyshistoriaan.</p></div>' +
       '</div>' +
 
       '<section class="card">' +
@@ -1300,14 +1381,26 @@
 
       '<section class="card">' +
         '<h3 style="font-size:1.5rem;margin-bottom:4px;">1RM-maksimit</h3>' +
-        '<p class="muted small" style="margin-bottom:14px;">Muutokset tallentuvat suoraan Google Sheetsin <code>Urheilijat</code>-välilehdelle.</p>' +
+        '<p class="muted small" style="margin-bottom:14px;">Muuttuneet maksimit päivittyvät <code>Urheilijat</code>-välilehdelle ja kirjautuvat automaattisesti päivämäärällä <code>Ennatyshistoria</code>-välilehdelle.</p>' +
         '<form id="maxes-form">' +
           '<div class="maxes-grid">' + maxInputs + '</div>' +
+          '<div class="pr-add-grid" style="margin-top:14px;">' +
+            '<div class="field" style="margin-bottom:0;">' +
+              '<label for="maxes-date">Ennätyksen päivämäärä</label>' +
+              '<input id="maxes-date" type="date" value="' + escapeHtml(todayIso()) + '">' +
+            '</div>' +
+            '<div class="field" style="margin-bottom:0;">' +
+              '<label for="maxes-note">Huomio (valinnainen)</label>' +
+              '<input id="maxes-note" type="text" placeholder="esim. Kisaennätys / Sali-PR">' +
+            '</div>' +
+          '</div>' +
           '<div style="margin-top:16px;">' +
             '<button id="save-maxes-btn" type="submit" class="btn btn-primary btn-block">Tallenna 1RM-maksimit</button>' +
           '</div>' +
         '</form>' +
-      '</section>';
+      '</section>' +
+
+      prSectionHtml;
 
     document.getElementById('maxes-form').addEventListener('submit', async function (e) {
       e.preventDefault();
@@ -1320,12 +1413,17 @@
         const input = document.getElementById('max-' + field);
         maxes[field] = input ? input.value.trim() : '';
       });
+      const pvm = (document.getElementById('maxes-date').value || todayIso()).trim();
+      const huomio = (document.getElementById('maxes-note').value || '').trim();
 
       try {
-        const res = await apiCall('updateMaxes', { maxes: maxes });
+        const res = await apiCall('updateMaxes', { maxes: maxes, pvm: pvm, huomio: huomio });
         state.user = res.user;
+        if (Array.isArray(res.pr_history)) {
+          state.prHistory = res.pr_history;
+        }
         renderProfilePanel();
-        showToast('1RM-maksimit päivitetty!', 'success');
+        showToast('1RM-maksimit ja ennätyshistoria päivitetty!', 'success');
       } catch (err) {
         showToast(err.message || 'Maksimien päivitys epäonnistui.', 'error');
       } finally {
@@ -1333,6 +1431,254 @@
         btn.textContent = 'Tallenna 1RM-maksimit';
       }
     });
+
+    container.querySelectorAll('[data-pr-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.prFilter = btn.getAttribute('data-pr-filter');
+        renderProfilePanel();
+      });
+    });
+
+    const addPrForm = document.getElementById('add-pr-form');
+    const liftSelect = document.getElementById('pr-lift-select');
+    const customLiftWrap = document.getElementById('pr-custom-lift-wrap');
+    if (liftSelect && customLiftWrap) {
+      liftSelect.addEventListener('change', () => {
+        if (liftSelect.value === '__custom__') {
+          customLiftWrap.classList.remove('hidden');
+        } else {
+          customLiftWrap.classList.add('hidden');
+        }
+      });
+    }
+
+    if (addPrForm) {
+      addPrForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const savePrBtn = document.getElementById('save-pr-btn');
+        const selectedLift = liftSelect.value;
+        const customLift = (document.getElementById('pr-custom-lift').value || '').trim();
+        const liike = selectedLift === '__custom__' ? customLift : selectedLift;
+        const toistot = document.getElementById('pr-reps').value;
+        const tulosKg = document.getElementById('pr-weight').value.trim();
+        const pvm = document.getElementById('pr-date').value || todayIso();
+        const huomio = document.getElementById('pr-note').value.trim();
+
+        if (!liike || !tulosKg) {
+          showToast('Syötä liike ja tulos kilogrammoina.', 'error');
+          return;
+        }
+
+        savePrBtn.disabled = true;
+        savePrBtn.textContent = 'Tallennetaan…';
+        try {
+          const res = await apiCall('addPrRecord', {
+            liike: liike,
+            toistot: toistot,
+            tulos_kg: Number(tulosKg),
+            pvm: pvm,
+            huomio: huomio
+          });
+          if (res.user) state.user = res.user;
+          if (Array.isArray(res.pr_history)) state.prHistory = res.pr_history;
+          renderProfilePanel();
+          showToast('Ennätys kirjattu historiaan!', 'success');
+        } catch (err) {
+          showToast(err.message || 'Ennätyksen tallennus epäonnistui.', 'error');
+        } finally {
+          savePrBtn.disabled = false;
+          savePrBtn.textContent = 'Tallenna ennätys';
+        }
+      });
+    }
+  }
+
+  function formatLiftName(liike) {
+    return MAX_LABELS[liike] || liike || 'Liike';
+  }
+
+  function renderPrHistoryCardHtml(prList) {
+    const filterOptions = [
+      { id: 'all', label: 'Kaikki (' + prList.length + ')' },
+      { id: 'tempaus_1rm', label: 'Tempaus' },
+      { id: 'tyonto_1rm', label: 'Työntö' },
+      { id: 'etukyykky_1rm', label: 'Etukyykky' },
+      { id: 'takakyykky_1rm', label: 'Takakyykky' },
+      { id: 'penkki_1rm', label: 'Penkki' },
+      { id: 'other', label: 'Muut liikkeet' }
+    ];
+
+    const filtered = prList.filter((r) => {
+      if (state.prFilter === 'all') return true;
+      if (state.prFilter === 'other') return !MAX_LABELS[r.liike];
+      return r.liike === state.prFilter;
+    });
+
+    const ascAll = prList.slice().sort((a, b) => String(a.pvm || '').localeCompare(String(b.pvm || '')));
+    const prevByKey = {};
+    const deltaByPrId = {};
+    ascAll.forEach((r) => {
+      const k = r.liike + '|' + String(r.toistot || '1RM').toUpperCase();
+      const val = Number(r.tulos_kg);
+      if (prevByKey[k] !== undefined && !isNaN(val)) {
+        const diff = Math.round((val - prevByKey[k]) * 10) / 10;
+        if (diff > 0) deltaByPrId[r.pr_id] = '+' + diff + ' kg';
+      }
+      if (!isNaN(val)) prevByKey[k] = val;
+    });
+
+    let chartHtml = '';
+    if (state.prFilter !== 'all' && state.prFilter !== 'other') {
+      const points = filtered
+        .filter((r) => String(r.toistot || '1RM').toUpperCase() === '1RM' && Number(r.tulos_kg) > 0)
+        .slice()
+        .sort((a, b) => String(a.pvm || '').localeCompare(String(b.pvm || '')));
+      if (points.length >= 2) {
+        chartHtml = renderPrSparklineHtml(formatLiftName(state.prFilter) + ' (1RM)', points);
+      }
+    }
+
+    const filterHtml =
+      '<div class="pr-filter-row">' +
+      filterOptions
+        .map((opt) => {
+          const active = state.prFilter === opt.id ? 'is-active' : '';
+          return '<button type="button" class="pr-filter-pill ' + active + '" data-pr-filter="' + opt.id + '">' + escapeHtml(opt.label) + '</button>';
+        })
+        .join('') +
+      '</div>';
+
+    const rowsHtml = filtered.length
+      ? '<div class="pr-list">' +
+        filtered.map((r) => {
+          const delta = deltaByPrId[r.pr_id];
+          return (
+            '<div class="pr-row">' +
+              '<div class="pr-row-left">' +
+                '<div class="pr-row-title">' +
+                  '<strong>' + escapeHtml(formatLiftName(r.liike)) + '</strong>' +
+                  '<span class="badge badge-blue">' + escapeHtml(r.toistot || '1RM') + '</span>' +
+                '</div>' +
+                '<div class="muted small tabular">' +
+                  escapeHtml(formatDateFi(r.pvm)) +
+                  (r.huomio ? ' · ' + escapeHtml(r.huomio) : '') +
+                '</div>' +
+              '</div>' +
+              '<div class="pr-row-right tabular">' +
+                '<div class="pr-weight">' + escapeHtml(String(r.tulos_kg)) + ' kg</div>' +
+                (delta ? '<div class="pr-delta">' + escapeHtml(delta) + '</div>' : '') +
+              '</div>' +
+            '</div>'
+          );
+        }).join('') +
+        '</div>'
+      : '<p class="muted small" style="padding:10px 0;">Ei vielä kirjattuja ennätyksiä tällä suodattimella.</p>';
+
+    return (
+      '<section class="card">' +
+        '<h3 style="font-size:1.5rem;margin-bottom:4px;">Ennätyshistoria & kehitys</h3>' +
+        '<p class="muted small" style="margin-bottom:12px;">Seuraa ennätysten kehittymistä aikajanalla (1RM, 3RM ja apuliikkeet).</p>' +
+        filterHtml +
+        chartHtml +
+        rowsHtml +
+        '<details class="athlete-details-drawer" style="margin-top:14px;">' +
+          '<summary>+ Kirjaa uusi ennätys (1RM / 3RM / muu liike)</summary>' +
+          '<form id="add-pr-form" style="margin-top:10px;">' +
+            '<div class="pr-add-grid">' +
+              '<div class="field" style="margin-bottom:0;">' +
+                '<label for="pr-lift-select">Liike</label>' +
+                '<select id="pr-lift-select">' +
+                  '<option value="tempaus_1rm">Tempaus</option>' +
+                  '<option value="kyykkytempaus_1rm">Kyykkytempaus</option>' +
+                  '<option value="tyonto_1rm">Työntö</option>' +
+                  '<option value="etukyykky_1rm">Etukyykky</option>' +
+                  '<option value="takakyykky_1rm">Takakyykky</option>' +
+                  '<option value="penkki_1rm">Penkki</option>' +
+                  '<option value="Raaka tempaus">Raaka tempaus</option>' +
+                  '<option value="Raaka rive">Raaka rive</option>' +
+                  '<option value="Vauhtipunnerrus">Vauhtipunnerrus</option>' +
+                  '<option value="Maastaveto">Maastaveto</option>' +
+                  '<option value="__custom__">Muu liike…</option>' +
+                '</select>' +
+              '</div>' +
+              '<div class="field" style="margin-bottom:0;">' +
+                '<label for="pr-reps">Toistomaksimi</label>' +
+                '<select id="pr-reps">' +
+                  '<option value="1RM">1RM</option>' +
+                  '<option value="2RM">2RM</option>' +
+                  '<option value="3RM">3RM</option>' +
+                  '<option value="5RM">5RM</option>' +
+                '</select>' +
+              '</div>' +
+            '</div>' +
+            '<div id="pr-custom-lift-wrap" class="field hidden" style="margin-top:10px;margin-bottom:0;">' +
+              '<label for="pr-custom-lift">Oman liikkeen nimi</label>' +
+              '<input id="pr-custom-lift" type="text" placeholder="esim. Voimatempaus">' +
+            '</div>' +
+            '<div class="pr-add-grid">' +
+              '<div class="field" style="margin-bottom:0;">' +
+                '<label for="pr-weight">Tulos (kg)</label>' +
+                '<input id="pr-weight" type="number" step="0.5" min="1" max="400" placeholder="esim. 102" required>' +
+              '</div>' +
+              '<div class="field" style="margin-bottom:0;">' +
+                '<label for="pr-date">Päivämäärä</label>' +
+                '<input id="pr-date" type="date" value="' + escapeHtml(todayIso()) + '" required>' +
+              '</div>' +
+            '</div>' +
+            '<div class="field" style="margin-top:10px;">' +
+              '<label for="pr-note">Huomio (valinnainen)</label>' +
+              '<input id="pr-note" type="text" placeholder="esim. Atleetticup, sali-PR, pysäytyksellä">' +
+            '</div>' +
+            '<button id="save-pr-btn" type="submit" class="btn btn-primary btn-block">Tallenna ennätys</button>' +
+          '</form>' +
+        '</details>' +
+      '</section>'
+    );
+  }
+
+  function renderPrSparklineHtml(title, points) {
+    const w = 360;
+    const h = 100;
+    const padX = 24;
+    const padY = 18;
+    const values = points.map((p) => Number(p.tulos_kg));
+    const minVal = Math.min.apply(null, values);
+    const maxVal = Math.max.apply(null, values);
+    const span = Math.max(1, maxVal - minVal);
+    const totalDiff = Math.round((values[values.length - 1] - values[0]) * 10) / 10;
+
+    const coords = points.map((p, idx) => {
+      const x = padX + (idx / (points.length - 1)) * (w - padX * 2);
+      const y = h - padY - ((Number(p.tulos_kg) - minVal) / span) * (h - padY * 2);
+      return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, kg: p.tulos_kg, pvm: p.pvm };
+    });
+
+    const polyPoints = coords.map((c) => c.x + ',' + c.y).join(' ');
+    const circles = coords
+      .map((c) =>
+        '<circle cx="' + c.x + '" cy="' + c.y + '" r="4.5" fill="#C42829" stroke="#FFFFFF" stroke-width="2">' +
+          '<title>' + escapeHtml(formatDateFi(c.pvm)) + ': ' + escapeHtml(String(c.kg)) + ' kg</title>' +
+        '</circle>' +
+        '<text x="' + c.x + '" y="' + (c.y - 8) + '" text-anchor="middle" font-size="10" font-weight="700" fill="#112236">' + escapeHtml(String(c.kg)) + '</text>'
+      )
+      .join('');
+
+    return (
+      '<div class="pr-chart-box">' +
+        '<div class="pr-chart-head tabular">' +
+          '<strong>' + escapeHtml(title) + '</strong>' +
+          '<span class="badge badge-green">' + escapeHtml(String(values[0])) + ' kg → ' + escapeHtml(String(values[values.length - 1])) + ' kg (' + (totalDiff >= 0 ? '+' : '') + totalDiff + ' kg)</span>' +
+        '</div>' +
+        '<svg class="pr-chart-svg" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="' + escapeHtml(title) + ' kehitys">' +
+          '<polyline fill="none" stroke="#112236" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="' + polyPoints + '"/>' +
+          circles +
+        '</svg>' +
+        '<div style="display:flex;justify-content:space-between;font-size:0.74rem;color:var(--ink-muted);" class="tabular">' +
+          '<span>' + escapeHtml(formatDateFi(points[0].pvm)) + '</span>' +
+          '<span>' + escapeHtml(formatDateFi(points[points.length - 1].pvm)) + '</span>' +
+        '</div>' +
+      '</div>'
+    );
   }
 
   /* ==========================================================================
@@ -1472,6 +1818,7 @@
     const athletes = data.athletes || [];
     const workouts = data.workouts || [];
     const logs = data.logs || [];
+    const allPrs = data.pr_history || [];
     const q = state.coachSearch.trim().toLowerCase();
 
     const filtered = athletes.filter((a) => {
@@ -1497,6 +1844,7 @@
       filtered.forEach((ath) => {
         const athLogs = logs.filter((l) => l.athlete_id === ath.athlete_id);
         const athWorkouts = workouts.filter((w) => w.athlete_id === ath.athlete_id);
+        const athPrs = allPrs.filter((r) => r.athlete_id === ath.athlete_id);
         const total = calcOlympicTotal(ath);
         const isHighlighted = state.highlightedAthleteId === ath.athlete_id;
 
@@ -1522,6 +1870,17 @@
               );
             }).join('')
           : '<p class="muted small" style="margin-top:8px;">Ei vielä treenilokeja.</p>';
+
+        const prListHtml = athPrs.length
+          ? athPrs.slice(0, 8).map((r) => {
+              return (
+                '<div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;gap:8px;">' +
+                  '<div><strong>' + escapeHtml(formatLiftName(r.liike)) + '</strong> <span class="badge badge-blue">' + escapeHtml(r.toistot || '1RM') + '</span> <span class="muted small tabular">· ' + escapeHtml(formatDateFi(r.pvm)) + '</span></div>' +
+                  '<strong class="tabular">' + escapeHtml(String(r.tulos_kg)) + ' kg</strong>' +
+                '</div>'
+              );
+            }).join('')
+          : '<p class="muted small" style="margin-top:8px;">Ei vielä ennätyshistoriaa.</p>';
 
         const workoutsListHtml = athWorkouts.length
           ? athWorkouts.slice(0, 4).map((w) => {
@@ -1564,6 +1923,11 @@
             '<details class="athlete-details-drawer" ' + (isHighlighted ? 'open' : '') + '>' +
               '<summary>Viimeisimmät treenilokit (' + athLogs.length + ')</summary>' +
               logsListHtml +
+            '</details>' +
+
+            '<details class="athlete-details-drawer">' +
+              '<summary>Ennätyshistoria (' + athPrs.length + ')</summary>' +
+              prListHtml +
             '</details>' +
 
             '<details class="athlete-details-drawer">' +
