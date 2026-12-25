@@ -134,6 +134,9 @@ function routeRequest_(action, payload) {
     case 'skipWorkout':
       return jsonResponse_(handleSkipWorkout_(user, payload));
 
+    case 'createCustomWorkout':
+      return jsonResponse_(handleCreateCustomWorkout_(user, payload));
+
     case 'updateMaxes':
       return jsonResponse_(handleUpdateMaxes_(user, payload));
 
@@ -568,6 +571,71 @@ function handleSkipWorkout_(user, payload) {
       log_id: logId,
       workout_id: workoutId,
       log: formatLogRow_(rowData)
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleCreateCustomWorkout_(user, payload) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const myId = String(user.athlete_id || '').trim();
+    const targetId = String(payload.target_athlete_id || myId).trim();
+
+    if (targetId.toLowerCase() !== myId.toLowerCase()) {
+      if (!isCoach_(user)) {
+        return { ok: false, code: 'FORBIDDEN', error: 'Voit luoda oman harjoituksen vain itsellesi.' };
+      }
+      const allAthletes = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES);
+      const targetAth = allAthletes.filter(function (a) {
+        return String(a.athlete_id || '').trim().toLowerCase() === targetId.toLowerCase();
+      })[0];
+      if (!targetAth || !isGroupAllowedForCoach_(user, targetAth.ryhma)) {
+        return { ok: false, code: 'FORBIDDEN', error: 'Sinulla ei ole oikeutta luoda treeniä tälle urheilijalle.' };
+      }
+    }
+
+    let treeniObj = null;
+    if (typeof payload.treeni_json === 'string') {
+      treeniObj = JSON.parse(payload.treeni_json);
+    } else if (payload.treeni && typeof payload.treeni === 'object') {
+      treeniObj = payload.treeni;
+    }
+
+    if (!treeniObj || !Array.isArray(treeniObj.exercises) || !treeniObj.exercises.length) {
+      return { ok: false, error: 'Lisää harjoitukseen vähintään yksi liike.' };
+    }
+
+    const stamp = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd-HHmm');
+    const workoutId = 'OMA-' + stamp + '-' + targetId.toUpperCase();
+    const aiNotes = String(payload.ai_muutokset || '').trim();
+
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.WORKOUTS);
+    const headers = getHeaders_(sheet);
+
+    const rowData = {
+      workout_id: workoutId,
+      program_id: 'OMA',
+      athlete_id: targetId,
+      suunniteltu_pvm: '',
+      tila: CONFIG.PUBLISHED_STATUS,
+      ai_muutokset: aiNotes,
+      treeni_json: JSON.stringify(treeniObj)
+    };
+
+    const orderedRow = headers.map(function (h) {
+      return rowData.hasOwnProperty(h) ? rowData[h] : '';
+    });
+
+    sheet.appendRow(orderedRow);
+
+    return {
+      ok: true,
+      workout_id: workoutId,
+      workout: formatWorkoutRow_(rowData)
     };
   } finally {
     lock.releaseLock();
