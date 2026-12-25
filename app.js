@@ -26,11 +26,21 @@
 
   const MAX_LABELS = {
     tempaus_1rm: 'Tempaus',
-    kyykkytempaus_1rm: 'Kyykkytempaus',
+    raaka_tempaus_1rm: 'Raaka tempaus',
     tyonto_1rm: 'Työntö',
-    etukyykky_1rm: 'Etukyykky',
+    raaka_tyonto_1rm: 'Raaka työntö',
+    rive_1rm: 'Rive (rinnalleveto)',
+    raaka_rive_1rm: 'Raaka rive (rinnalleveto)',
     takakyykky_1rm: 'Takakyykky',
-    penkki_1rm: 'Penkki'
+    etukyykky_1rm: 'Etukyykky',
+    mave_1rm: 'Maastaveto (mave)',
+    vauhtipunnerrus_1rm: 'Vauhtipunnerrus',
+    pystypunnerrus_1rm: 'Pystypunnerrus',
+    penkki_1rm: 'Penkkipunnerrus'
+  };
+
+  const EXTRA_LIFT_LABELS = {
+    kyykkytempaus_1rm: 'Kyykkytempaus'
   };
 
   const READINESS_LABELS = {
@@ -875,7 +885,7 @@
 
     // Liikekortit
     exercises.forEach((ex, exIdx) => {
-      const refLabel = ex.ref_max && MAX_LABELS[ex.ref_max] ? MAX_LABELS[ex.ref_max] : (ex.ref_max || '');
+      const refLabel = ex.ref_max ? formatLiftName(ex.ref_max) : '';
       const refMaxVal = ex.ref_max && state.user[ex.ref_max] ? state.user[ex.ref_max] + ' kg' : '';
 
       html +=
@@ -1494,19 +1504,18 @@
   }
 
   function formatLiftName(liike) {
-    return MAX_LABELS[liike] || liike || 'Liike';
+    return MAX_LABELS[liike] || EXTRA_LIFT_LABELS[liike] || liike || 'Liike';
   }
 
   function renderPrHistoryCardHtml(prList) {
-    const filterOptions = [
-      { id: 'all', label: 'Kaikki (' + prList.length + ')' },
-      { id: 'tempaus_1rm', label: 'Tempaus' },
-      { id: 'tyonto_1rm', label: 'Työntö' },
-      { id: 'etukyykky_1rm', label: 'Etukyykky' },
-      { id: 'takakyykky_1rm', label: 'Takakyykky' },
-      { id: 'penkki_1rm', label: 'Penkki' },
-      { id: 'other', label: 'Muut liikkeet' }
-    ];
+    const filterOptions = [{ id: 'all', label: 'Kaikki (' + prList.length + ')' }]
+      .concat(
+        Object.keys(MAX_LABELS).map((key) => ({
+          id: key,
+          label: MAX_LABELS[key].replace(' (rinnalleveto)', '').replace(' (mave)', '')
+        }))
+      )
+      .concat([{ id: 'other', label: 'Muut liikkeet' }]);
 
     const filtered = prList.filter((r) => {
       if (state.prFilter === 'all') return true;
@@ -1574,6 +1583,10 @@
         '</div>'
       : '<p class="muted small" style="padding:10px 0;">Ei vielä kirjattuja ennätyksiä tällä suodattimella.</p>';
 
+    const liftOptionsHtml = Object.keys(MAX_LABELS)
+      .map((key) => '<option value="' + key + '">' + escapeHtml(MAX_LABELS[key]) + '</option>')
+      .join('') + '<option value="__custom__">Muu liike…</option>';
+
     return (
       '<section class="card">' +
         '<h3 style="font-size:1.5rem;margin-bottom:4px;">Ennätyshistoria & kehitys</h3>' +
@@ -1587,19 +1600,7 @@
             '<div class="pr-add-grid">' +
               '<div class="field" style="margin-bottom:0;">' +
                 '<label for="pr-lift-select">Liike</label>' +
-                '<select id="pr-lift-select">' +
-                  '<option value="tempaus_1rm">Tempaus</option>' +
-                  '<option value="kyykkytempaus_1rm">Kyykkytempaus</option>' +
-                  '<option value="tyonto_1rm">Työntö</option>' +
-                  '<option value="etukyykky_1rm">Etukyykky</option>' +
-                  '<option value="takakyykky_1rm">Takakyykky</option>' +
-                  '<option value="penkki_1rm">Penkki</option>' +
-                  '<option value="Raaka tempaus">Raaka tempaus</option>' +
-                  '<option value="Raaka rive">Raaka rive</option>' +
-                  '<option value="Vauhtipunnerrus">Vauhtipunnerrus</option>' +
-                  '<option value="Maastaveto">Maastaveto</option>' +
-                  '<option value="__custom__">Muu liike…</option>' +
-                '</select>' +
+                '<select id="pr-lift-select">' + liftOptionsHtml + '</select>' +
               '</div>' +
               '<div class="field" style="margin-bottom:0;">' +
                 '<label for="pr-reps">Toistomaksimi</label>' +
