@@ -74,6 +74,8 @@
     calendarCursor: new Date(),
     coachSearch: '',
     highlightedAthleteId: null,
+    omaBuilderOpen: false,
+    omaDraft: null,
     isLoading: false
   };
 
@@ -435,6 +437,24 @@
       db.logs.unshift(skipLog);
       saveDemoDb(db);
       return { ok: true, log_id: skipLog.log_id, log: skipLog };
+    }
+
+    if (req.action === 'createCustomWorkout') {
+      const targetId = String(req.target_athlete_id || user.athlete_id).trim();
+      const treeni = typeof req.treeni_json === 'string' ? JSON.parse(req.treeni_json) : req.treeni;
+      const newWk = {
+        workout_id: 'OMA-' + Date.now() + '-' + targetId.toUpperCase(),
+        program_id: 'OMA',
+        athlete_id: targetId,
+        suunniteltu_pvm: '',
+        tila: 'Julkaistu',
+        ai_muutokset: String(req.ai_muutokset || '').trim(),
+        treeni: treeni,
+        treeni_json: JSON.stringify(treeni)
+      };
+      db.workouts.push(newWk);
+      saveDemoDb(db);
+      return { ok: true, workout_id: newWk.workout_id, workout: newWk };
     }
 
     if (req.action === 'updateMaxes') {
@@ -853,18 +873,41 @@
 
   function renderWorkoutsPanel() {
     const container = document.getElementById('panel-workouts');
+    const orderedWorkouts = orderWorkoutsWithCustomSlots(state.workouts);
 
-    if (!state.workouts.length) {
+    const cadenceInfo = computeOmaCadence(state.logs);
+    const omaBannerHtml =
+      '<div class="oma-banner ' + (cadenceInfo.isDue ? 'is-due' : '') + '">' +
+        '<div>' +
+          '<strong style="font-size:0.9rem;color:var(--tak-navy);">Oma harjoitus (rytmi 3–4 : 1)</strong>' +
+          '<div class="muted small tabular">' +
+            'Toma-treenejä edellisen oman jälkeen: <strong>' + cadenceInfo.tomaSinceOma + '</strong>' +
+            (cadenceInfo.isDue ? ' · <strong>Nyt hyvä väli omalle harjoitukselle!</strong>' : '') +
+          '</div>' +
+        '</div>' +
+        '<button type="button" id="toggle-oma-builder-btn" class="btn ' + (state.omaBuilderOpen ? 'btn-secondary' : 'btn-primary') + ' btn-sm">' +
+          (state.omaBuilderOpen ? 'Sulje apuri' : '+ Suunnittele Oma harjoitus') +
+        '</button>' +
+      '</div>';
+
+    const omaBuilderHtml = state.omaBuilderOpen
+      ? renderOmaBuilderHtml(orderedWorkouts, state.logs, state.user)
+      : '';
+
+    if (!orderedWorkouts.length) {
       container.innerHTML =
+        omaBannerHtml +
+        omaBuilderHtml +
         '<div class="card empty-state">' +
           '<h3>Ei julkaistuja treenejä juuri nyt</h3>' +
-          '<p>Kun valmentaja julkaisee sinulle uuden yksilöidyn harjoituksen (tila = <strong>Julkaistu</strong>), se ilmestyy tänne automaattisesti.</p>' +
+          '<p>Kun valmentaja julkaisee sinulle uuden harjoituksen tai lisäät yltä <strong>Oman harjoituksen</strong>, se ilmestyy tänne.</p>' +
         '</div>';
+      bindOmaBuilderEvents(orderedWorkouts);
       return;
     }
 
     const activeWorkout =
-      state.workouts.find((w) => w.workout_id === state.selectedWorkoutId) || state.workouts[0];
+      orderedWorkouts.find((w) => w.workout_id === state.selectedWorkoutId) || orderedWorkouts[0];
     state.selectedWorkoutId = activeWorkout.workout_id;
 
     const workoutData = activeWorkout.treeni || safeParseJson(activeWorkout.treeni_json) || {
@@ -887,17 +930,18 @@
     const handledSets = doneSets + skippedSets;
     const pctDone = totalSets > 0 ? Math.round((handledSets / totalSets) * 100) : 0;
 
-    let html = '';
+    let html = omaBannerHtml + omaBuilderHtml;
 
     // Valitsin jos useampia julkaistuja treenejä (ilman päivämääriä — urheilija tekee omassa tahdissaan)
-    if (state.workouts.length > 1) {
+    if (orderedWorkouts.length > 1) {
       html += '<div class="workout-tabs">';
-      state.workouts.forEach((w) => {
+      orderedWorkouts.forEach((w) => {
         const t = w.treeni || safeParseJson(w.treeni_json) || {};
         const isActive = w.workout_id === activeWorkout.workout_id;
+        const isOma = w.program_id === 'OMA' || t.custom_type === 'oma';
         html +=
           '<button type="button" class="workout-tab-pill ' + (isActive ? 'is-active' : '') + '" data-select-workout="' + escapeHtml(w.workout_id) + '">' +
-            escapeHtml(t.title || w.workout_id) +
+            (isOma ? '★ ' : '') + escapeHtml(t.title || w.workout_id) +
           '</button>';
       });
       html += '</div>';
@@ -1063,7 +1107,747 @@
       '</details>';
 
     container.innerHTML = html;
+    bindOmaBuilderEvents(orderedWorkouts);
     bindWorkoutEvents(activeWorkout, workoutData, draft);
+  }
+
+  /* ==========================================================================
+   * 5B. OMA HARJOITUS -APURI (TOMAN 3-4:1 RYTMI + KAUSIPROGRESSIO + KONTEKSTI)
+   * ========================================================================== */
+
+  const TOMA_PHASES = [
+    { id: 'loka', name: 'Lokakuu', pctLabel: '65–75 %', mainReps: '4', auxReps: '8–10', pcts: [65, 70, 75] },
+    { id: 'marras', name: 'Marraskuu', pctLabel: '75–85 %', mainReps: '3', auxReps: '6–8', pcts: [75, 80, 85] },
+    { id: 'joulu', name: 'Joulukuu', pctLabel: '85–93 %', mainReps: '2', auxReps: '5–7', pcts: [85, 89, 92] },
+    { id: 'tammi', name: 'Tammikuu', pctLabel: '93–100 %', mainReps: '1', auxReps: '4–6', pcts: [90, 95, 98] }
+  ];
+
+  const OMA_TEMPLATES = [
+    { id: 'tekniikka', label: 'Lajitekniikka & allemenot' },
+    { id: 'kevyt', label: 'Kevyt palauttava & liikkuvuus' },
+    { id: 'voima', label: 'Voima (kyykky & veto)' },
+    { id: 'toma', label: 'Toman esimerkki' }
+  ];
+
+  function getDefaultTomaPhaseId() {
+    const m = new Date().getMonth() + 1;
+    if (m === 10) return 'loka';
+    if (m === 11) return 'marras';
+    if (m === 12) return 'joulu';
+    return 'tammi';
+  }
+
+  function orderWorkoutsWithCustomSlots(workouts) {
+    const list = Array.isArray(workouts) ? workouts.slice() : [];
+    const regular = [];
+    const custom = [];
+    list.forEach((w) => {
+      const t = w.treeni || safeParseJson(w.treeni_json) || {};
+      if (t && t.slot_after_workout_id !== undefined) {
+        custom.push({ w: w, after: String(t.slot_after_workout_id || '') });
+      } else {
+        regular.push(w);
+      }
+    });
+    const result = regular.slice();
+    custom.forEach((item) => {
+      if (item.after === '__start__') {
+        result.unshift(item.w);
+      } else {
+        const idx = result.findIndex((x) => x.workout_id === item.after);
+        if (idx !== -1) {
+          result.splice(idx + 1, 0, item.w);
+        } else {
+          result.push(item.w);
+        }
+      }
+    });
+    return result;
+  }
+
+  function computeOmaCadence(logs) {
+    const list = Array.isArray(logs) ? logs : [];
+    let count = 0;
+    for (let i = 0; i < list.length; i++) {
+      const l = list[i];
+      const actual = l.toteutunut || safeParseJson(l.toteutunut_json);
+      if (actual && actual.skipped) continue;
+      const title = String((actual && actual.title) || l.workout_id || '').toLowerCase();
+      if (title.includes('oma') || String(l.workout_id || '').toUpperCase().startsWith('OMA-')) {
+        break;
+      }
+      count++;
+    }
+    return { tomaSinceOma: count, isDue: count >= 3 };
+  }
+
+  function detectWorkoutTags(exercises) {
+    const text = (exercises || []).map((e) => String(e.name || '')).join(' ').toLowerCase();
+    const tags = [];
+    if (/tempau|vala|allemeno/.test(text)) tags.push('Tempaus');
+    if (/rive|rinnalle|työntö|ylöstyöntö|saksi/.test(text)) tags.push('Rive / Työntö');
+    if (/kyykky/.test(text)) tags.push('Kyykky');
+    if (/mave|maastaveto|veto|irrotus/.test(text)) tags.push('Maastaveto / Vedot');
+    if (/penkki|punnerrus|vauhtipunnerrus/.test(text)) tags.push('Penkki / Punnerrus');
+    if (/liikkuv|gampei|lapa|pull over|venyt/.test(text)) tags.push('Liikkuvuus / Huolto');
+    return tags;
+  }
+
+  function getAdjacentWorkoutsForSlot(orderedWorkouts, logs, slotAfterId) {
+    let prevInfo = null;
+    let nextInfo = null;
+
+    const regular = orderedWorkouts.filter((w) => {
+      const t = w.treeni || safeParseJson(w.treeni_json) || {};
+      return !(t && t.custom_type === 'oma');
+    });
+
+    if (slotAfterId === '__start__') {
+      // Edellinen = viimeisin tehty treeniloki
+      const lastDone = (logs || []).find((l) => {
+        const a = l.toteutunut || safeParseJson(l.toteutunut_json);
+        return !(a && a.skipped);
+      });
+      if (lastDone) {
+        const a = lastDone.toteutunut || safeParseJson(lastDone.toteutunut_json) || {};
+        prevInfo = {
+          title: (a.title || lastDone.workout_id) + ' (' + formatDateFi(lastDone.suoritettu_pvm) + ')',
+          exercises: a.exercises || [],
+          tags: detectWorkoutTags(a.exercises || [])
+        };
+      }
+      if (regular.length) {
+        const nt = regular[0].treeni || safeParseJson(regular[0].treeni_json) || {};
+        nextInfo = {
+          title: nt.title || regular[0].workout_id,
+          exercises: nt.exercises || [],
+          tags: detectWorkoutTags(nt.exercises || [])
+        };
+      }
+    } else {
+      const idx = regular.findIndex((w) => w.workout_id === slotAfterId);
+      const prevWk = idx !== -1 ? regular[idx] : regular[regular.length - 1];
+      const nextWk = idx !== -1 && idx + 1 < regular.length ? regular[idx + 1] : null;
+      if (prevWk) {
+        const pt = prevWk.treeni || safeParseJson(prevWk.treeni_json) || {};
+        prevInfo = {
+          title: pt.title || prevWk.workout_id,
+          exercises: pt.exercises || [],
+          tags: detectWorkoutTags(pt.exercises || [])
+        };
+      }
+      if (nextWk) {
+        const nt = nextWk.treeni || safeParseJson(nextWk.treeni_json) || {};
+        nextInfo = {
+          title: nt.title || nextWk.workout_id,
+          exercises: nt.exercises || [],
+          tags: detectWorkoutTags(nt.exercises || [])
+        };
+      }
+    }
+
+    return { prevInfo: prevInfo, nextInfo: nextInfo };
+  }
+
+  function buildContextAdvice(prevInfo, nextInfo, user) {
+    const advice = [];
+    const prevTags = prevInfo ? prevInfo.tags : [];
+    const nextTags = nextInfo ? nextInfo.tags : [];
+    const ageInfo = deriveAgeInfo(user.syntymavuosi, user.sukupuoli, user.ikaluokka);
+    const recText = String(user.palautumisprofiili || '').toLowerCase();
+    const weakText = String(user.heikkoudet || '').toLowerCase();
+    const injText = String(user.vammat_rajoitteet || '').toLowerCase();
+
+    if (nextTags.includes('Maastaveto / Vedot')) {
+      advice.push({
+        type: 'warn',
+        text: 'Seuraava harjoitus (' + nextInfo.title + ') sisältää raskaita vetoja / maastavetoa — vältä raskasta mavea tässä omassa treenissä, jotta alaselkä on tuore.'
+      });
+    }
+    if (nextTags.includes('Penkki / Punnerrus')) {
+      advice.push({
+        type: 'warn',
+        text: 'Seuraavassa harjoituksessa on punnerruksia (' + nextInfo.title + ') — pidä yläkropan työ kevyenä (esim. lapapito / liikkuvuus) tai vähennä punnerrusvolyymia.'
+      });
+    }
+    if (nextTags.includes('Kyykky')) {
+      advice.push({
+        type: 'warn',
+        text: 'Seuraavassa harjoituksessa on kyykkyä — vältä uuvuttavia kyykkysarjoja tässä välissä.'
+      });
+    }
+    if (prevTags.includes('Tempaus') && nextTags.includes('Rive / Työntö')) {
+      advice.push({
+        type: 'tip',
+        text: 'Edellinen treeni painotti tempausta ja seuraava riveä/työntöä — tämä väli sopii erinomaisesti kevyelle tekniikalle, allemenoille ja liikkuvuudelle.'
+      });
+    }
+    if (weakText.includes('tekniik')) {
+      advice.push({
+        type: 'tip',
+        text: 'Profiilisi mukaan lajitekniikka on keskeinen kehityskohde — suositus: "Lajitekniikka & allemenot" (pukkinostot, vala, pysäytykset).'
+      });
+    }
+    if ((ageInfo.age && ageInfo.age >= 50) || /hidast|palaut|kakko|väliin/.test(recText)) {
+      advice.push({
+        type: 'tip',
+        text: 'Palautumisprofiili huomioitu: pääliikkeissä pidetään viimeinen kova sarja kakkosena/ykkösenä ilman uupumusta.'
+      });
+    }
+    if (injText && !/ei merkittyjä|ei rajoitteita/.test(injText)) {
+      advice.push({
+        type: 'warn',
+        text: 'Vammat / rajoitteet huomioitava: ' + user.vammat_rajoitteet
+      });
+    }
+    if (!advice.length) {
+      advice.push({
+        type: 'tip',
+        text: 'Valitse painopiste kehityskohteesi mukaan — kilot ja toistot skaalautuvat Toman kausiprogression mukaan.'
+      });
+    }
+    return advice;
+  }
+
+  function calcRefKg(user, refMax, pct) {
+    const base = Number(user && user[refMax]) || 0;
+    if (!base) return '';
+    return String(Math.round((base * pct) / 100));
+  }
+
+  function buildOmaTemplateExercises(templateId, phase, user, nextInfo) {
+    const ageInfo = deriveAgeInfo(user.syntymavuosi, user.sukupuoli, user.ikaluokka);
+    const slowRecovery = (ageInfo.age && ageInfo.age >= 50) || /hidast|palaut|kakko|väliin/.test(String(user.palautumisprofiili || '').toLowerCase());
+    const nextTags = nextInfo ? nextInfo.tags : [];
+    const p1 = phase.pcts[0];
+    const p2 = phase.pcts[1];
+    const p3 = phase.pcts[2];
+    const lastMainReps = slowRecovery && Number(phase.mainReps) >= 3 ? String(Number(phase.mainReps) - 1) : phase.mainReps;
+
+    if (templateId === 'tekniikka') {
+      return [
+        {
+          order: 1,
+          name: 'Tempaus kyykkyyn pukeilta (polven päältä)',
+          ref_max: 'tempaus_1rm',
+          coach_note: 'Toman oma treeni (' + phase.name + ' ' + phase.pctLabel + '). Keskity terävään allemenoon.',
+          ai_note: slowRecovery ? 'Viimeinen kova sarja pidetty terävänä (' + lastMainReps + ' toistoa) palautumisen varmistamiseksi.' : 'Pysy tangon päällä loppuun saakka.',
+          sets: [
+            { reps: phase.mainReps, pct: p1 + '%', weight_kg: calcRefKg(user, 'tempaus_1rm', p1) },
+            { reps: phase.mainReps, pct: p2 + '%', weight_kg: calcRefKg(user, 'tempaus_1rm', p2) },
+            { reps: lastMainReps, pct: p3 + '%', weight_kg: calcRefKg(user, 'tempaus_1rm', p3) }
+          ]
+        },
+        {
+          order: 2,
+          name: 'Tempausvala (overhead squat)',
+          ref_max: 'tempaus_1rm',
+          coach_note: 'Vakaa vastaanottoasento ja aktiiviset hartiat.',
+          ai_note: 'Tukee tempauksen ala-asennon varmuutta.',
+          sets: [
+            { reps: phase.mainReps, pct: Math.min(95, p1 + 5) + '%', weight_kg: calcRefKg(user, 'tempaus_1rm', Math.min(95, p1 + 5)) },
+            { reps: phase.mainReps, pct: Math.min(100, p2 + 5) + '%', weight_kg: calcRefKg(user, 'tempaus_1rm', Math.min(100, p2 + 5)) },
+            { reps: lastMainReps, pct: Math.min(102, p3 + 5) + '%', weight_kg: calcRefKg(user, 'tempaus_1rm', Math.min(102, p3 + 5)) }
+          ]
+        },
+        {
+          order: 3,
+          name: 'Ylöstyöntö pysäytyksellä dipissä + saksissa (koukkukädet pois)',
+          ref_max: 'tyonto_1rm',
+          coach_note: 'Lukitse kyynärpäät täysin suoriksi.',
+          ai_note: nextTags.includes('Penkki / Punnerrus') ? 'Pidetty maltillisena (70–78 %), koska seuraavassa treenissä on penkkipunnerrus.' : 'Terävä dippi ja vakaa saksi.',
+          sets: [
+            { reps: '3', pct: '70%', weight_kg: calcRefKg(user, 'tyonto_1rm', 70) },
+            { reps: '2', pct: '76%', weight_kg: calcRefKg(user, 'tyonto_1rm', 76) },
+            { reps: '2', pct: '80%', weight_kg: calcRefKg(user, 'tyonto_1rm', 80) }
+          ]
+        },
+        {
+          order: 4,
+          name: 'Olkapäiden ja nilkkojen liikkuvuus + lapapito (Gampei)',
+          ref_max: '',
+          coach_note: 'Toman suositus loppuun: olkapäät, nilkat ja lapapito.',
+          ai_note: 'Huoltava ja palauttava lopetus.',
+          sets: [
+            { reps: '8', pct: '', weight_kg: '5' },
+            { reps: '8', pct: '', weight_kg: '5' },
+            { reps: '8', pct: '', weight_kg: '5' }
+          ]
+        }
+      ];
+    }
+
+    if (templateId === 'kevyt') {
+      return [
+        {
+          order: 1,
+          name: 'Tempaus allemeno (tanko niskaan)',
+          ref_max: 'tempaus_1rm',
+          coach_note: 'Nopea allemeno kevyillä painoilla, ei rasitusta.',
+          ai_note: 'Kevennetty oma treeni: herättelee hermoston ilman kuormitusta.',
+          sets: [
+            { reps: '4', pct: '45%', weight_kg: calcRefKg(user, 'tempaus_1rm', 45) },
+            { reps: '3', pct: '50%', weight_kg: calcRefKg(user, 'tempaus_1rm', 50) },
+            { reps: '3', pct: '55%', weight_kg: calcRefKg(user, 'tempaus_1rm', 55) }
+          ]
+        },
+        {
+          order: 2,
+          name: 'Lapapito / Gampei + rintarangan avaus',
+          ref_max: '',
+          coach_note: 'Rauhallinen hallittu liike.',
+          ai_note: 'Valmistelee yläselkää ja olkapäitä seuraavaan kovaan harjoitukseen.',
+          sets: [
+            { reps: '8', pct: '', weight_kg: '5' },
+            { reps: '8', pct: '', weight_kg: '5' },
+            { reps: '8', pct: '', weight_kg: '5' }
+          ]
+        },
+        {
+          order: 3,
+          name: 'Olkapäiden, lonkkien ja nilkkojen liikkuvuuspiiri',
+          ref_max: '',
+          coach_note: '15 min aktiivinen liikkuvuus ja keskivartalopito.',
+          ai_note: 'Edistää palautumista seuraavaa treeniä varten.',
+          sets: [
+            { reps: '10', pct: '', weight_kg: '0' },
+            { reps: '10', pct: '', weight_kg: '0' }
+          ]
+        }
+      ];
+    }
+
+    if (templateId === 'voima') {
+      return [
+        {
+          order: 1,
+          name: 'Etukyykky',
+          ref_max: 'etukyykky_1rm',
+          coach_note: 'Toman kausiprogressio (' + phase.name + ' ' + phase.pctLabel + ').',
+          ai_note: nextTags.includes('Kyykky') ? 'HUOM: Seuraavassa treenissä on kyykkyä — kevennä tarvittaessa.' : 'Pidä yläselkä pystyssä.',
+          sets: [
+            { reps: phase.mainReps, pct: p1 + '%', weight_kg: calcRefKg(user, 'etukyykky_1rm', p1) },
+            { reps: phase.mainReps, pct: p2 + '%', weight_kg: calcRefKg(user, 'etukyykky_1rm', p2) },
+            { reps: lastMainReps, pct: p3 + '%', weight_kg: calcRefKg(user, 'etukyykky_1rm', p3) }
+          ]
+        },
+        {
+          order: 2,
+          name: 'Maastaveto suorin jaloin (takareidet)',
+          ref_max: 'mave_1rm',
+          coach_note: 'Hallittu lasku, takareisien vahvistus.',
+          ai_note: nextTags.includes('Maastaveto / Vedot') ? 'HUOM: Seuraavassa treenissä on mave/vetoja — harkitse tämän keventämistä tai ohittamista!' : 'Laskettu maastavetomaksimista maltillisilla prosenteilla.',
+          sets: [
+            { reps: phase.auxReps.split('–')[0], pct: '55%', weight_kg: calcRefKg(user, 'mave_1rm', 55) },
+            { reps: phase.auxReps.split('–')[0], pct: '60%', weight_kg: calcRefKg(user, 'mave_1rm', 60) },
+            { reps: phase.auxReps.split('–')[0], pct: '65%', weight_kg: calcRefKg(user, 'mave_1rm', 65) }
+          ]
+        },
+        {
+          order: 3,
+          name: 'Pystypunnerrus',
+          ref_max: 'pystypunnerrus_1rm',
+          coach_note: 'Käsien ja hartioiden voima.',
+          ai_note: nextTags.includes('Penkki / Punnerrus') ? 'HUOM: Seuraavassa treenissä on penkkipunnerrus — jätä 1–2 toistoa varaan.' : 'Tiukka keskivartalo.',
+          sets: [
+            { reps: phase.auxReps.split('–')[0], pct: '70%', weight_kg: calcRefKg(user, 'pystypunnerrus_1rm', 70) },
+            { reps: phase.auxReps.split('–')[0], pct: '75%', weight_kg: calcRefKg(user, 'pystypunnerrus_1rm', 75) },
+            { reps: phase.auxReps.split('–')[0], pct: '78%', weight_kg: calcRefKg(user, 'pystypunnerrus_1rm', 78) }
+          ]
+        }
+      ];
+    }
+
+    // 'toma' — Toman oma esimerkki suoraan sähköpostista
+    return [
+      {
+        order: 1,
+        name: 'Tempaus kyykkyyn pukeilta',
+        ref_max: 'tempaus_1rm',
+        coach_note: 'Toman esimerkki: 70–90 % (' + phase.name + ' ' + phase.pctLabel + ').',
+        ai_note: slowRecovery ? 'Viimeinen kova sarja kakkosena/ykkösenä palautumisen turvaamiseksi.' : '',
+        sets: [
+          { reps: phase.mainReps, pct: p1 + '%', weight_kg: calcRefKg(user, 'tempaus_1rm', p1) },
+          { reps: phase.mainReps, pct: p2 + '%', weight_kg: calcRefKg(user, 'tempaus_1rm', p2) },
+          { reps: lastMainReps, pct: p3 + '%', weight_kg: calcRefKg(user, 'tempaus_1rm', p3) }
+        ]
+      },
+      {
+        order: 2,
+        name: 'Tempausvala (80–100 %)',
+        ref_max: 'tempaus_1rm',
+        coach_note: 'Toman esimerkki: Tempausvala 80–100 %.',
+        ai_note: '',
+        sets: [
+          { reps: phase.mainReps, pct: '80%', weight_kg: calcRefKg(user, 'tempaus_1rm', 80) },
+          { reps: phase.mainReps, pct: '88%', weight_kg: calcRefKg(user, 'tempaus_1rm', 88) },
+          { reps: lastMainReps, pct: '95%', weight_kg: calcRefKg(user, 'tempaus_1rm', 95) }
+        ]
+      },
+      {
+        order: 3,
+        name: 'Maastaveto suorin jaloin (takareidet)',
+        ref_max: 'mave_1rm',
+        coach_note: 'Toman esimerkki: heikot takareidet (' + phase.auxReps + ' toistoa).',
+        ai_note: nextTags.includes('Maastaveto / Vedot') ? 'HUOM: Seuraavassa treenissä on jo raskas veto/mave — pidä kevyenä tai poista liike!' : '',
+        sets: [
+          { reps: phase.auxReps.split('–')[0], pct: '55%', weight_kg: calcRefKg(user, 'mave_1rm', 55) },
+          { reps: phase.auxReps.split('–')[0], pct: '60%', weight_kg: calcRefKg(user, 'mave_1rm', 60) },
+          { reps: phase.auxReps.split('–')[0], pct: '65%', weight_kg: calcRefKg(user, 'mave_1rm', 65) }
+        ]
+      },
+      {
+        order: 4,
+        name: 'Pystypunnerrus',
+        ref_max: 'pystypunnerrus_1rm',
+        coach_note: 'Toman esimerkki: Pystypunnerrus tai penkki (' + phase.auxReps + ' toistoa).',
+        ai_note: nextTags.includes('Penkki / Punnerrus') ? 'HUOM: Seuraavassa treenissä on penkkipunnerrus — pidä tämä maltillisena.' : '',
+        sets: [
+          { reps: phase.auxReps.split('–')[0], pct: '70%', weight_kg: calcRefKg(user, 'pystypunnerrus_1rm', 70) },
+          { reps: phase.auxReps.split('–')[0], pct: '75%', weight_kg: calcRefKg(user, 'pystypunnerrus_1rm', 75) },
+          { reps: phase.auxReps.split('–')[0], pct: '80%', weight_kg: calcRefKg(user, 'pystypunnerrus_1rm', 80) }
+        ]
+      },
+      {
+        order: 5,
+        name: 'Olkapäiden ja nilkkojen liikkuvuus',
+        ref_max: '',
+        coach_note: 'Toman esimerkki: loppuun olkapäiden ja nilkkojen liikkuvuutta edistäviä liikkeitä.',
+        ai_note: '',
+        sets: [
+          { reps: '10', pct: '', weight_kg: '0' },
+          { reps: '10', pct: '', weight_kg: '0' }
+        ]
+      }
+    ];
+  }
+
+  function ensureOmaDraft(orderedWorkouts, logs, user) {
+    if (state.omaDraft) return state.omaDraft;
+    const regular = orderedWorkouts.filter((w) => {
+      const t = w.treeni || safeParseJson(w.treeni_json) || {};
+      return !(t && t.custom_type === 'oma');
+    });
+    const defaultSlot = regular.length ? regular[0].workout_id : '__start__';
+    const defaultPhaseId = getDefaultTomaPhaseId();
+    const phase = TOMA_PHASES.find((p) => p.id === defaultPhaseId) || TOMA_PHASES[2];
+    const adj = getAdjacentWorkoutsForSlot(orderedWorkouts, logs, defaultSlot);
+    const defaultTemplate = /tekniik/i.test(String(user.heikkoudet || '')) ? 'tekniikka' : 'toma';
+
+    state.omaDraft = {
+      title: 'Oma harjoitus (' + phase.name + ')',
+      slotAfterId: defaultSlot,
+      phaseId: phase.id,
+      templateId: defaultTemplate,
+      exercises: buildOmaTemplateExercises(defaultTemplate, phase, user, adj.nextInfo)
+    };
+    return state.omaDraft;
+  }
+
+  function renderOmaBuilderHtml(orderedWorkouts, logs, user) {
+    const draft = ensureOmaDraft(orderedWorkouts, logs, user);
+    const phase = TOMA_PHASES.find((p) => p.id === draft.phaseId) || TOMA_PHASES[2];
+    const adj = getAdjacentWorkoutsForSlot(orderedWorkouts, logs, draft.slotAfterId);
+    const advice = buildContextAdvice(adj.prevInfo, adj.nextInfo, user);
+
+    const regular = orderedWorkouts.filter((w) => {
+      const t = w.treeni || safeParseJson(w.treeni_json) || {};
+      return !(t && t.custom_type === 'oma');
+    });
+
+    let slotOptions = '<option value="__start__" ' + (draft.slotAfterId === '__start__' ? 'selected' : '') + '>Ennen ensimmäistä harjoitusta</option>';
+    regular.forEach((w, idx) => {
+      const t = w.treeni || safeParseJson(w.treeni_json) || {};
+      const nextW = regular[idx + 1];
+      const nextT = nextW ? (nextW.treeni || safeParseJson(nextW.treeni_json) || {}) : null;
+      const label = nextW
+        ? (t.title || w.workout_id) + '  ↔  ' + (nextT.title || nextW.workout_id) + ' väliin'
+        : (t.title || w.workout_id) + ' jälkeen';
+      slotOptions += '<option value="' + escapeHtml(w.workout_id) + '" ' + (draft.slotAfterId === w.workout_id ? 'selected' : '') + '>' + escapeHtml(label) + '</option>';
+    });
+
+    const phaseBtns = TOMA_PHASES.map((p) => {
+      const act = p.id === draft.phaseId ? 'is-active' : '';
+      return (
+        '<button type="button" class="oma-phase-btn ' + act + '" data-oma-phase="' + p.id + '">' +
+          '<strong>' + escapeHtml(p.name) + '</strong>' +
+          '<span>' + escapeHtml(p.pctLabel) + ' · pää ' + escapeHtml(p.mainReps) + ' / apu ' + escapeHtml(p.auxReps) + '</span>' +
+        '</button>'
+      );
+    }).join('');
+
+    const templateBtns = OMA_TEMPLATES.map((tpl) => {
+      const act = tpl.id === draft.templateId ? 'is-active' : '';
+      return '<button type="button" class="pr-filter-pill ' + act + '" data-oma-template="' + tpl.id + '">' + escapeHtml(tpl.label) + '</button>';
+    }).join('');
+
+    const adviceHtml = advice.map((a) =>
+      '<div class="oma-advice-item ' + (a.type === 'warn' ? 'is-warn' : 'is-tip') + '">' + escapeHtml(a.text) + '</div>'
+    ).join('');
+
+    const exListHtml = draft.exercises.map((ex, idx) => {
+      const setsText = (ex.sets || [])
+        .map((s) => s.reps + (s.pct ? '×' + s.pct : '') + (s.weight_kg && s.weight_kg !== '0' ? ' (' + s.weight_kg + ' kg)' : ''))
+        .join(' · ');
+      return (
+        '<div class="oma-ex-item">' +
+          '<div class="oma-ex-item-head">' +
+            '<strong>' + (idx + 1) + '. ' + escapeHtml(ex.name) + '</strong>' +
+            '<button type="button" class="set-action-btn is-danger" data-oma-remove-ex="' + idx + '">Poista</button>' +
+          '</div>' +
+          '<div class="muted small tabular">' + escapeHtml(setsText) + '</div>' +
+          (ex.ai_note ? '<div class="small" style="color:#6B4303;margin-top:4px;">Huomio: ' + escapeHtml(ex.ai_note) + '</div>' : '') +
+        '</div>'
+      );
+    }).join('');
+
+    return (
+      '<section class="card oma-builder-card" id="oma-builder-card">' +
+        '<h3 style="font-size:1.55rem;margin-bottom:4px;">Oma harjoitus -apuri (Toman malli)</h3>' +
+        '<p class="muted small" style="margin-bottom:12px;">Suunnittele 1 oma harjoitus joka 3.–4. kerralle. Apuri tarkistaa edellisen ja seuraavan treenin kuormituksen sekä skaalaa kilot kausiprogression ja 1RM-maksimiesi mukaan.</p>' +
+
+        '<div class="field">' +
+          '<label for="oma-slot-select">1. Mihin väliin oma harjoitus sijoitetaan?</label>' +
+          '<select id="oma-slot-select">' + slotOptions + '</select>' +
+        '</div>' +
+
+        '<div class="oma-context-grid">' +
+          '<div class="oma-context-box">' +
+            '<strong>Edellinen harjoitus</strong>' +
+            (adj.prevInfo
+              ? '<div><strong>' + escapeHtml(adj.prevInfo.title) + '</strong></div><div class="muted">' + escapeHtml(adj.prevInfo.tags.join(', ') || 'Ei tunnistettuja liikkeitä') + '</div>'
+              : '<span class="muted">Ei edeltävää harjoitusta</span>') +
+          '</div>' +
+          '<div class="oma-context-box">' +
+            '<strong>Seuraava harjoitus</strong>' +
+            (adj.nextInfo
+              ? '<div><strong>' + escapeHtml(adj.nextInfo.title) + '</strong></div><div class="muted">' + escapeHtml(adj.nextInfo.tags.join(', ') || 'Ei tunnistettuja liikkeitä') + '</div>'
+              : '<span class="muted">Ei seuraavaa julkaistua harjoitusta</span>') +
+          '</div>' +
+        '</div>' +
+
+        '<div class="oma-advice-list">' + adviceHtml + '</div>' +
+
+        '<div class="field" style="margin-bottom:8px;">' +
+          '<label>2. Kausiprogressio (Toman ohje Loka → Tammi)</label>' +
+          '<div class="oma-phase-grid">' + phaseBtns + '</div>' +
+        '</div>' +
+
+        '<div class="field" style="margin-bottom:8px;">' +
+          '<label>3. Valitse painopiste / pohja</label>' +
+          '<div class="pr-filter-row" style="margin-bottom:4px;">' + templateBtns + '</div>' +
+        '</div>' +
+
+        '<div class="field">' +
+          '<label for="oma-title-input">Harjoituksen nimi</label>' +
+          '<input id="oma-title-input" type="text" value="' + escapeHtml(draft.title) + '">' +
+        '</div>' +
+
+        '<div class="oma-ex-editor">' + exListHtml + '</div>' +
+
+        '<details class="athlete-details-drawer" style="margin-bottom:14px;">' +
+          '<summary>+ Lisää oma liike harjoitukseen</summary>' +
+          '<div class="pr-add-grid" style="margin-top:8px;">' +
+            '<div class="field" style="margin-bottom:0;"><label for="oma-new-ex-name">Liikkeen nimi</label><input id="oma-new-ex-name" type="text" placeholder="esim. Raaka tempaus pukeilta"></div>' +
+            '<div class="field" style="margin-bottom:0;"><label for="oma-new-ex-sets">Sarjat × toistot</label><input id="oma-new-ex-sets" type="text" placeholder="esim. 3x3" value="3x3"></div>' +
+          '</div>' +
+          '<div class="pr-add-grid">' +
+            '<div class="field" style="margin-bottom:0;"><label for="oma-new-ex-kg">Paino (kg)</label><input id="oma-new-ex-kg" type="number" step="0.5" placeholder="esim. 60"></div>' +
+            '<div class="field" style="margin-bottom:0;justify-content:flex-end;"><button type="button" id="oma-add-ex-btn" class="btn btn-secondary btn-sm">Lisää liike</button></div>' +
+          '</div>' +
+        '</details>' +
+
+        '<div class="btn-row">' +
+          '<button type="button" id="oma-save-btn" class="btn btn-accent" style="flex:1;">Tallenna Oma harjoitus treenilistalle</button>' +
+          '<button type="button" id="oma-copy-gemini-btn" class="btn btn-secondary">Kopioi Gemini-kehote</button>' +
+        '</div>' +
+      '</section>'
+    );
+  }
+
+  function buildGeminiOmaPrompt(user, phase, prevInfo, nextInfo, draft) {
+    const ageInfo = deriveAgeInfo(user.syntymavuosi, user.sukupuoli, user.ikaluokka);
+    const maxSummary = Object.keys(MAX_LABELS)
+      .filter((k) => user[k])
+      .map((k) => MAX_LABELS[k] + ': ' + user[k] + ' kg')
+      .join(', ');
+    const prevText = prevInfo ? prevInfo.title + ' (' + (prevInfo.exercises || []).map((e) => e.name).join(', ') + ')' : 'Ei tiedossa';
+    const nextText = nextInfo ? nextInfo.title + ' (' + (nextInfo.exercises || []).map((e) => e.name).join(', ') + ')' : 'Ei tiedossa';
+
+    return [
+      'Laadi minulle yksilöllinen "Oma harjoitus" Turun Atleettiklubin painonnosto-ohjelmaan Toman ohjeen mukaisesti (joka 3.–4. treeni on oma harjoitus).',
+      '',
+      'URHEILIJAN PROFIILI:',
+      '- Nimi: ' + user.nimi + (ageInfo.ageClass ? ' (' + ageInfo.ageClass + (ageInfo.age ? ', ' + ageInfo.age + ' v' : '') + ')' : '') + (user.paino_kg ? ', paino ' + user.paino_kg + ' kg' : ''),
+      '- Vahvuudet: ' + (user.vahvuudet || '–'),
+      '- Kehityskohteet: ' + (user.heikkoudet || '–'),
+      '- Vammat / rajoitteet: ' + (user.vammat_rajoitteet || 'Ei rajoitteita'),
+      '- Palautumisprofiili & ohjeet: ' + (user.palautumisprofiili || '–'),
+      '- 1RM-maksimit: ' + (maxSummary || '–'),
+      '',
+      'KAUSIPROGRESSIO (Toman malli kohti Tammikuunkisoja):',
+      '- Valittu vaihe: ' + phase.name + ' (' + phase.pctLabel + ', pääliikkeet ' + phase.mainReps + ' toistoa, apuliikkeet ' + phase.auxReps + ' toistoa)',
+      '',
+      'VIEREISET HARJOITUKSET (HUOMIOI KUORMITUS!):',
+      '- Edellinen harjoitus: ' + prevText,
+      '- Seuraava harjoitus: ' + nextText,
+      '',
+      'Palauta valmis harjoitus TAK-treenarin treeni_json-muodossa (title, exercises[{order, name, ref_max, coach_note, ai_note, sets[{reps, pct, weight_kg}]}]) ja perustele lyhyesti ai_muutokset-kentässä, miten edellinen ja seuraava treeni on huomioitu.'
+    ].join('\n');
+  }
+
+  function bindOmaBuilderEvents(orderedWorkouts) {
+    const toggleBtn = document.getElementById('toggle-oma-builder-btn');
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', () => {
+        state.omaBuilderOpen = !state.omaBuilderOpen;
+        renderWorkoutsPanel();
+      });
+    }
+
+    if (!state.omaBuilderOpen || !state.omaDraft) return;
+    const draft = state.omaDraft;
+    const rebuildFromCurrent = () => {
+      const phase = TOMA_PHASES.find((p) => p.id === draft.phaseId) || TOMA_PHASES[2];
+      const adj = getAdjacentWorkoutsForSlot(orderedWorkouts, state.logs, draft.slotAfterId);
+      draft.exercises = buildOmaTemplateExercises(draft.templateId, phase, state.user, adj.nextInfo);
+      draft.title = 'Oma harjoitus (' + phase.name + ')';
+    };
+
+    const slotSelect = document.getElementById('oma-slot-select');
+    if (slotSelect) {
+      slotSelect.addEventListener('change', () => {
+        draft.slotAfterId = slotSelect.value;
+        rebuildFromCurrent();
+        renderWorkoutsPanel();
+      });
+    }
+
+    document.querySelectorAll('[data-oma-phase]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draft.phaseId = btn.getAttribute('data-oma-phase');
+        rebuildFromCurrent();
+        renderWorkoutsPanel();
+      });
+    });
+
+    document.querySelectorAll('[data-oma-template]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draft.templateId = btn.getAttribute('data-oma-template');
+        rebuildFromCurrent();
+        renderWorkoutsPanel();
+      });
+    });
+
+    const titleInput = document.getElementById('oma-title-input');
+    if (titleInput) {
+      titleInput.addEventListener('input', () => { draft.title = titleInput.value; });
+    }
+
+    document.querySelectorAll('[data-oma-remove-ex]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-oma-remove-ex'));
+        draft.exercises.splice(idx, 1);
+        draft.exercises.forEach((e, i) => { e.order = i + 1; });
+        renderWorkoutsPanel();
+      });
+    });
+
+    const addExBtn = document.getElementById('oma-add-ex-btn');
+    if (addExBtn) {
+      addExBtn.addEventListener('click', () => {
+        const name = (document.getElementById('oma-new-ex-name').value || '').trim();
+        const setsRaw = (document.getElementById('oma-new-ex-sets').value || '3x3').trim();
+        const kgVal = (document.getElementById('oma-new-ex-kg').value || '0').trim();
+        if (!name) {
+          showToast('Syötä liikkeen nimi.', 'error');
+          return;
+        }
+        const m = setsRaw.match(/^(\d+)\s*[x×]\s*(.+)$/i);
+        const setCount = m ? Math.min(10, Math.max(1, Number(m[1]))) : 3;
+        const repsStr = m ? m[2].trim() : setsRaw;
+        const sets = [];
+        for (let i = 0; i < setCount; i++) {
+          sets.push({ reps: repsStr, pct: '', weight_kg: kgVal });
+        }
+        draft.exercises.push({
+          order: draft.exercises.length + 1,
+          name: name,
+          ref_max: '',
+          coach_note: 'Urheilijan oma liike.',
+          ai_note: '',
+          sets: sets
+        });
+        renderWorkoutsPanel();
+      });
+    }
+
+    const copyBtn = document.getElementById('oma-copy-gemini-btn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        const phase = TOMA_PHASES.find((p) => p.id === draft.phaseId) || TOMA_PHASES[2];
+        const adj = getAdjacentWorkoutsForSlot(orderedWorkouts, state.logs, draft.slotAfterId);
+        const prompt = buildGeminiOmaPrompt(state.user, phase, adj.prevInfo, adj.nextInfo, draft);
+        try {
+          await navigator.clipboard.writeText(prompt);
+          showToast('Gemini-kehote kopioitu leikepöydälle!', 'success');
+        } catch (_) {
+          window.prompt('Kopioi Gemini-kehote:', prompt);
+        }
+      });
+    }
+
+    const saveBtn = document.getElementById('oma-save-btn');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', async () => {
+        if (!draft.exercises.length) {
+          showToast('Lisää harjoitukseen vähintään yksi liike.', 'error');
+          return;
+        }
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Tallennetaan…';
+
+        const phase = TOMA_PHASES.find((p) => p.id === draft.phaseId) || TOMA_PHASES[2];
+        const adj = getAdjacentWorkoutsForSlot(orderedWorkouts, state.logs, draft.slotAfterId);
+        const advice = buildContextAdvice(adj.prevInfo, adj.nextInfo, state.user);
+
+        const treeniObj = {
+          title: (draft.title || 'Oma harjoitus').trim(),
+          custom_type: 'oma',
+          slot_after_workout_id: draft.slotAfterId,
+          phase: phase.id,
+          exercises: draft.exercises
+        };
+
+        const aiSummary =
+          'Oma harjoitus (' + phase.name + ' ' + phase.pctLabel + '). ' +
+          (adj.prevInfo ? 'Edellinen: ' + adj.prevInfo.title + '. ' : '') +
+          (adj.nextInfo ? 'Seuraava: ' + adj.nextInfo.title + '. ' : '') +
+          (advice[0] ? advice[0].text : '');
+
+        try {
+          const res = await apiCall('createCustomWorkout', {
+            ai_muutokset: aiSummary,
+            treeni_json: JSON.stringify(treeniObj)
+          });
+
+          const refreshed = await apiCall('getAthleteDashboard');
+          state.workouts = refreshed.workouts || [];
+          state.logs = refreshed.logs || [];
+          state.selectedWorkoutId = res.workout_id;
+          state.omaBuilderOpen = false;
+          state.omaDraft = null;
+
+          renderWorkoutsPanel();
+          showToast('Oma harjoitus lisätty treenilistalle!', 'success');
+        } catch (err) {
+          showToast(err.message || 'Oman harjoituksen tallennus epäonnistui.', 'error');
+        } finally {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Tallenna Oma harjoitus treenilistalle';
+        }
+      });
+    }
   }
 
   function getOrCreateWorkoutDraft(workoutId, exercises) {

@@ -1204,6 +1204,154 @@ code {
   color: var(--tak-navy);
 }
 
+/* ==========================================================================
+   OMA HARJOITUS -APURI (TOMAN MALLI)
+   ========================================================================== */
+
+.oma-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+}
+
+.oma-banner.is-due {
+  background: var(--tak-blue-soft);
+  border-color: #B4CFE9;
+}
+
+.oma-builder-card {
+  border: 1.5px solid var(--tak-blue);
+  margin-bottom: 16px;
+}
+
+.oma-context-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.oma-context-box {
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.85rem;
+}
+
+.oma-context-box strong {
+  display: block;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+  margin-bottom: 4px;
+}
+
+.oma-advice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 14px;
+}
+
+.oma-advice-item {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.86rem;
+  line-height: 1.4;
+}
+
+.oma-advice-item.is-warn {
+  background: var(--tak-gold-soft);
+  border-left: 4px solid var(--tak-gold);
+  color: #543605;
+}
+
+.oma-advice-item.is-tip {
+  background: var(--tak-blue-soft);
+  border-left: 4px solid var(--tak-blue);
+  color: #163A63;
+}
+
+.oma-phase-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.oma-phase-btn {
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.oma-phase-btn strong {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--tak-navy);
+}
+
+.oma-phase-btn span {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+}
+
+.oma-phase-btn.is-active {
+  background: var(--tak-navy);
+  border-color: var(--tak-navy);
+}
+
+.oma-phase-btn.is-active strong,
+.oma-phase-btn.is-active span {
+  color: #FFFFFF;
+}
+
+.oma-ex-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.oma-ex-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.oma-ex-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+@media (min-width: 720px) {
+  .oma-context-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .oma-phase-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
 .bar-toggle-row {
   display: flex;
   align-items: center;
