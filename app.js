@@ -402,8 +402,39 @@
           : (req.toteutunut_json || null)
       };
       db.logs.unshift(newLog);
+      const doneWk = db.workouts.find((w) => w.workout_id === req.workout_id && w.athlete_id === user.athlete_id);
+      if (doneWk) doneWk.tila = 'Suoritettu';
       saveDemoDb(db);
       return { ok: true, log_id: newLog.log_id, log: newLog };
+    }
+
+    if (req.action === 'skipWorkout') {
+      const reason = String(req.syy || req.skip_reason || 'Harjoitus ohitettu').trim();
+      const targetWk = db.workouts.find((w) => w.workout_id === req.workout_id && w.athlete_id === user.athlete_id);
+      if (targetWk) targetWk.tila = 'Ohitettu';
+      const skipLog = {
+        log_id: 'LOG-' + Date.now() + '-' + user.athlete_id.toUpperCase(),
+        workout_id: req.workout_id || '',
+        athlete_id: user.athlete_id,
+        suunniteltu_pvm: req.suunniteltu_pvm || '',
+        suoritettu_pvm: req.suoritettu_pvm || todayIso(),
+        vireystila_1_5: '',
+        rpe_1_10: '',
+        pummit_kpl: 0,
+        onnistumiset_huomiot: 'Harjoitus ohitettu: ' + reason,
+        haasteet_kivut: '',
+        toteutunut: {
+          title: req.title || req.workout_id || 'Harjoitus',
+          skipped: true,
+          skip_reason: reason,
+          completed_sets: 0,
+          total_sets: 0,
+          exercises: []
+        }
+      };
+      db.logs.unshift(skipLog);
+      saveDemoDb(db);
+      return { ok: true, log_id: skipLog.log_id, log: skipLog };
     }
 
     if (req.action === 'updateMaxes') {
@@ -814,17 +845,20 @@
       exercises: []
     };
     const exercises = Array.isArray(workoutData.exercises) ? workoutData.exercises : [];
-    const progressMap = state.setProgress[activeWorkout.workout_id] || {};
+    const draft = getOrCreateWorkoutDraft(activeWorkout.workout_id, exercises);
 
     let totalSets = 0;
     let doneSets = 0;
-    exercises.forEach((ex, exIdx) => {
-      (ex.sets || []).forEach((_, sIdx) => {
+    let skippedSets = 0;
+    exercises.forEach((_, exIdx) => {
+      (draft[exIdx] || []).forEach((s) => {
         totalSets++;
-        if (progressMap[exIdx + ':' + sIdx]) doneSets++;
+        if (s.done) doneSets++;
+        if (s.skipped) skippedSets++;
       });
     });
-    const pctDone = totalSets > 0 ? Math.round((doneSets / totalSets) * 100) : 0;
+    const handledSets = doneSets + skippedSets;
+    const pctDone = totalSets > 0 ? Math.round((handledSets / totalSets) * 100) : 0;
 
     let html = '';
 
@@ -857,7 +891,7 @@
         '<div class="progress-wrap">' +
           '<div class="progress-labels tabular">' +
             '<span>Sarjojen edistyminen</span>' +
-            '<span>' + doneSets + ' / ' + totalSets + ' sarjaa (' + pctDone + '%)</span>' +
+            '<span>' + doneSets + ' tehty' + (skippedSets ? ' · ' + skippedSets + ' ohitettu' : '') + ' / ' + totalSets + ' sarjaa (' + pctDone + '%)</span>' +
           '</div>' +
           '<div class="progress-track"><div class="progress-fill" style="width:' + pctDone + '%"></div></div>' +
         '</div>' +
@@ -887,6 +921,7 @@
     exercises.forEach((ex, exIdx) => {
       const refLabel = ex.ref_max ? formatLiftName(ex.ref_max) : '';
       const refMaxVal = ex.ref_max && state.user[ex.ref_max] ? state.user[ex.ref_max] + ' kg' : '';
+      const exSets = draft[exIdx] || [];
 
       html +=
         '<section class="exercise-card">' +
@@ -922,37 +957,112 @@
       }
 
       html += '<div class="set-list">';
-      (ex.sets || []).forEach((s, sIdx) => {
+      exSets.forEach((s, sIdx) => {
         const key = exIdx + ':' + sIdx;
-        const isDone = Boolean(progressMap[key]);
-        const plateText = formatPlateHint(Number(s.weight_kg), state.barWeight);
+        const isDone = Boolean(s.done);
+        const isSkipped = Boolean(s.skipped);
+        const isModified = !s.extra && (
+          String(s.reps || '') !== String(s.planned_reps || '') ||
+          String(s.weight_kg || '') !== String(s.planned_weight_kg || '')
+        );
+        const plateText = formatPlateHint(Number(String(s.weight_kg || '').replace(',', '.')), state.barWeight);
+        const rowCls = 'set-row' + (isDone ? ' is-done' : '') + (isSkipped ? ' is-skipped' : '');
 
         html +=
-          '<button type="button" class="set-row ' + (isDone ? 'is-done' : '') + '" data-toggle-set="' + key + '" aria-pressed="' + (isDone ? 'true' : 'false') + '">' +
-            '<div class="set-left">' +
-              '<span class="set-check" aria-hidden="true">' + iconCheck() + '</span>' +
-              '<div>' +
-                '<div class="set-reps tabular">Sarja ' + (sIdx + 1) + ' · <strong>' + escapeHtml(String(s.reps || '')) + ' toistoa</strong></div>' +
-                '<div class="set-pct tabular">' + escapeHtml(String(s.pct || '')) + '</div>' +
+          '<div class="' + rowCls + '" data-set-row="' + key + '">' +
+            '<div class="set-row-main">' +
+              '<div class="set-left">' +
+                '<button type="button" class="set-check-btn" data-toggle-set="' + key + '" aria-pressed="' + (isDone ? 'true' : 'false') + '" aria-label="Kuittaa sarja ' + (sIdx + 1) + '">' +
+                  iconCheck() +
+                '</button>' +
+                '<div class="set-meta">' +
+                  '<div class="set-label-line tabular">' +
+                    '<span>Sarja ' + (sIdx + 1) + '</span>' +
+                    (s.pct ? '<span class="set-pct">' + escapeHtml(String(s.pct)) + '</span>' : '') +
+                    (s.extra ? '<span class="badge badge-blue">Lisäsarja</span>' : '') +
+                    (isSkipped ? '<span class="badge badge-gold">Ohitettu</span>' : '') +
+                    (isModified && !isSkipped ? '<span class="badge badge-neutral">Muokattu</span>' : '') +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="set-inputs-wrap">' +
+                '<label class="set-mini-field">' +
+                  '<span>Toistot</span>' +
+                  '<input type="text" inputmode="text" class="set-mini-input tabular" data-edit-reps="' + key + '" value="' + escapeHtml(String(s.reps || '')) + '" aria-label="Sarja ' + (sIdx + 1) + ' toistot">' +
+                '</label>' +
+                '<label class="set-mini-field">' +
+                  '<span>kg</span>' +
+                  '<input type="number" step="0.5" min="0" max="400" inputmode="decimal" class="set-mini-input is-weight tabular" data-edit-weight="' + key + '" value="' + escapeHtml(String(s.weight_kg || '')) + '" aria-label="Sarja ' + (sIdx + 1) + ' paino kg">' +
+                '</label>' +
               '</div>' +
             '</div>' +
-            '<div class="set-weight-wrap">' +
-              '<div class="set-weight tabular">' + escapeHtml(String(s.weight_kg || '–')) + ' kg</div>' +
-              (plateText ? '<div class="set-plates tabular">' + escapeHtml(plateText) + '</div>' : '') +
+            '<div class="set-row-footer">' +
+              '<span class="set-plates tabular" data-plate-hint="' + key + '">' + escapeHtml(plateText || '') + '</span>' +
+              '<div class="set-actions">' +
+                '<button type="button" class="set-action-btn ' + (isSkipped ? 'is-active' : '') + '" data-skip-set="' + key + '">' +
+                  (isSkipped ? 'Palauta' : 'Ohita sarja') +
+                '</button>' +
+                (s.extra
+                  ? '<button type="button" class="set-action-btn is-danger" data-remove-set="' + key + '">Poista</button>'
+                  : '') +
+              '</div>' +
             '</div>' +
-          '</button>';
+          '</div>';
       });
-      html += '</div></section>';
+      html += '</div>';
+      html += '<button type="button" class="add-set-btn" data-add-set="' + exIdx + '">+ Lisää sarja</button>';
+      html += '</section>';
     });
 
     // Treenin kirjauslomake
-    html += renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets);
+    html += renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets, skippedSets);
+
+    // Koko harjoituksen ohittaminen
+    html +=
+      '<details class="skip-workout-drawer" id="skip-workout-drawer">' +
+        '<summary>Etkö tee tätä harjoitusta? Ohita harjoitus…</summary>' +
+        '<form id="skip-workout-form" style="margin-top:10px;">' +
+          '<p class="muted small">Ohitettu harjoitus siirtyy pois aktiivisesta listasta ja kirjautuu historiaan valmentajalle näkyvällä syyllä.</p>' +
+          '<div class="skip-reason-chips">' +
+            '<button type="button" class="skip-reason-chip" data-skip-preset="Kevennys / kevyt viikko">Kevennys / kevyt viikko</button>' +
+            '<button type="button" class="skip-reason-chip" data-skip-preset="Sairastuminen / flunssa">Sairastuminen</button>' +
+            '<button type="button" class="skip-reason-chip" data-skip-preset="Aikataulu / matka">Aikataulu</button>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="skip-workout-reason">Syy ohitukselle</label>' +
+            '<input id="skip-workout-reason" type="text" placeholder="esim. Olen jo keventänyt ennen kisoja" required>' +
+          '</div>' +
+          '<button id="skip-workout-btn" type="submit" class="btn btn-secondary btn-block">Merkitse harjoitus ohitetuksi</button>' +
+        '</form>' +
+      '</details>';
 
     container.innerHTML = html;
-    bindWorkoutEvents(activeWorkout, workoutData);
+    bindWorkoutEvents(activeWorkout, workoutData, draft);
   }
 
-  function renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets) {
+  function getOrCreateWorkoutDraft(workoutId, exercises) {
+    const existing = state.setProgress[workoutId];
+    if (Array.isArray(existing) && existing.length === exercises.length) {
+      return existing;
+    }
+    const fresh = exercises.map((ex) =>
+      (ex.sets || []).map((s) => ({
+        reps: String(s.reps || ''),
+        weight_kg: String(s.weight_kg || ''),
+        pct: String(s.pct || ''),
+        planned_reps: String(s.reps || ''),
+        planned_weight_kg: String(s.weight_kg || ''),
+        done: false,
+        skipped: false,
+        extra: false
+      }))
+    );
+    state.setProgress[workoutId] = fresh;
+    saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+    return fresh;
+  }
+
+  function renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets, skippedSets) {
     const d = state.logDraft;
 
     let readinessBtns = '';
@@ -976,7 +1086,9 @@
       '<section class="card log-form-card" id="workout-log-section">' +
         '<h3>Kirjaa treeni valmiiksi</h3>' +
         '<p class="muted small" style="margin-bottom:14px;">' +
-          'Kuittaat samalla tehdyt sarjat (<strong>' + doneSets + '/' + totalSets + '</strong>) sekä tuntemukset suoraan Google Sheets -treenilokiin.' +
+          'Tallentaa toteutuneet sarjat (<strong>' + doneSets + '/' + totalSets + '</strong>' +
+          (skippedSets ? ', ' + skippedSets + ' ohitettu' : '') +
+          '), muokatut kilot/toistot sekä tuntemukset suoraan Google Sheetsiin.' +
         '</p>' +
         '<form id="workout-log-form">' +
           '<div class="field">' +
@@ -1021,7 +1133,12 @@
     );
   }
 
-  function bindWorkoutEvents(activeWorkout, workoutData) {
+  function bindWorkoutEvents(activeWorkout, workoutData, draft) {
+    const saveDraft = () => {
+      state.setProgress[activeWorkout.workout_id] = draft;
+      saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+    };
+
     document.querySelectorAll('[data-select-workout]').forEach((btn) => {
       btn.addEventListener('click', function () {
         state.selectedWorkoutId = btn.getAttribute('data-select-workout');
@@ -1037,16 +1154,141 @@
       });
     });
 
+    // Sarjan kuittaus tehdyksi
     document.querySelectorAll('[data-toggle-set]').forEach((btn) => {
       btn.addEventListener('click', function () {
-        const key = btn.getAttribute('data-toggle-set');
-        const map = state.setProgress[activeWorkout.workout_id] || {};
-        map[key] = !map[key];
-        state.setProgress[activeWorkout.workout_id] = map;
-        saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+        const parts = btn.getAttribute('data-toggle-set').split(':');
+        const s = draft[Number(parts[0])][Number(parts[1])];
+        s.done = !s.done;
+        if (s.done) s.skipped = false;
+        saveDraft();
         renderWorkoutsPanel();
       });
     });
+
+    // Sarjan ohittaminen
+    document.querySelectorAll('[data-skip-set]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        const parts = btn.getAttribute('data-skip-set').split(':');
+        const s = draft[Number(parts[0])][Number(parts[1])];
+        s.skipped = !s.skipped;
+        if (s.skipped) s.done = false;
+        saveDraft();
+        renderWorkoutsPanel();
+      });
+    });
+
+    // Lisäsarjan poistaminen
+    document.querySelectorAll('[data-remove-set]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        const parts = btn.getAttribute('data-remove-set').split(':');
+        draft[Number(parts[0])].splice(Number(parts[1]), 1);
+        saveDraft();
+        renderWorkoutsPanel();
+      });
+    });
+
+    // Uuden sarjan lisääminen liikkeeseen
+    document.querySelectorAll('[data-add-set]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        const exIdx = Number(btn.getAttribute('data-add-set'));
+        const list = draft[exIdx] || [];
+        const last = list.length ? list[list.length - 1] : { reps: '1', weight_kg: '', pct: '' };
+        list.push({
+          reps: String(last.reps || '1'),
+          weight_kg: String(last.weight_kg || ''),
+          pct: '',
+          planned_reps: '',
+          planned_weight_kg: '',
+          done: false,
+          skipped: false,
+          extra: true
+        });
+        draft[exIdx] = list;
+        saveDraft();
+        renderWorkoutsPanel();
+      });
+    });
+
+    // Toistojen muokkaus suoraan sarjarivillä (ei pudota fokusta)
+    document.querySelectorAll('[data-edit-reps]').forEach((input) => {
+      input.addEventListener('input', function () {
+        const parts = input.getAttribute('data-edit-reps').split(':');
+        const s = draft[Number(parts[0])][Number(parts[1])];
+        s.reps = input.value;
+        saveDraft();
+      });
+    });
+
+    // Painon muokkaus suoraan sarjarivillä + live levypainovihjeen päivitys
+    document.querySelectorAll('[data-edit-weight]').forEach((input) => {
+      input.addEventListener('input', function () {
+        const key = input.getAttribute('data-edit-weight');
+        const parts = key.split(':');
+        const s = draft[Number(parts[0])][Number(parts[1])];
+        s.weight_kg = input.value;
+        saveDraft();
+        const hintEl = document.querySelector('[data-plate-hint="' + key + '"]');
+        if (hintEl) {
+          hintEl.textContent = formatPlateHint(Number(String(input.value).replace(',', '.')), state.barWeight) || '';
+        }
+      });
+    });
+
+    // Koko harjoituksen ohittaminen
+    const skipReasonInput = document.getElementById('skip-workout-reason');
+    document.querySelectorAll('[data-skip-preset]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        if (skipReasonInput) {
+          skipReasonInput.value = btn.getAttribute('data-skip-preset');
+          skipReasonInput.focus();
+        }
+      });
+    });
+
+    const skipForm = document.getElementById('skip-workout-form');
+    if (skipForm) {
+      skipForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const skipBtn = document.getElementById('skip-workout-btn');
+        const reason = (skipReasonInput ? skipReasonInput.value : '').trim();
+        if (!reason) {
+          showToast('Kirjoita lyhyt syy harjoituksen ohittamiselle.', 'error');
+          return;
+        }
+        skipBtn.disabled = true;
+        skipBtn.textContent = 'Merkitään ohitetuksi…';
+        try {
+          await apiCall('skipWorkout', {
+            workout_id: activeWorkout.workout_id,
+            suunniteltu_pvm: activeWorkout.suunniteltu_pvm,
+            suoritettu_pvm: todayIso(),
+            title: workoutData.title || activeWorkout.workout_id,
+            syy: reason
+          });
+
+          delete state.setProgress[activeWorkout.workout_id];
+          saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+
+          const refreshed = await apiCall('getAthleteDashboard');
+          state.logs = refreshed.logs || [];
+          state.workouts = refreshed.workouts || [];
+          state.selectedWorkoutId = state.workouts.length ? state.workouts[0].workout_id : null;
+          if (state.user.rooli === 'coach') {
+            state.coachData = await apiCall('getCoachDashboard');
+          }
+
+          showToast('Harjoitus merkitty ohitetuksi.', 'success');
+          renderWorkoutsPanel();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch (err) {
+          showToast(err.message || 'Ohituksen tallennus epäonnistui.', 'error');
+        } finally {
+          skipBtn.disabled = false;
+          skipBtn.textContent = 'Merkitse harjoitus ohitetuksi';
+        }
+      });
+    }
 
     // Kirjauslomakkeen vuorovaikutus
     const dateInput = document.getElementById('log-completed-date');
@@ -1098,22 +1340,26 @@
         saveBtn.textContent = 'Tallennetaan…';
 
         const exercises = Array.isArray(workoutData.exercises) ? workoutData.exercises : [];
-        const progressMap = state.setProgress[activeWorkout.workout_id] || {};
         let completedSets = 0;
         let totalSets = 0;
+        let skippedSets = 0;
 
         const actualExercises = exercises.map((ex, exIdx) => ({
           order: ex.order || exIdx + 1,
           name: ex.name,
-          sets: (ex.sets || []).map((s, sIdx) => {
-            const done = Boolean(progressMap[exIdx + ':' + sIdx]);
+          sets: (draft[exIdx] || []).map((s) => {
             totalSets++;
-            if (done) completedSets++;
+            if (s.done) completedSets++;
+            if (s.skipped) skippedSets++;
             return {
               reps: s.reps,
               pct: s.pct,
               weight_kg: s.weight_kg,
-              done: done
+              planned_reps: s.planned_reps,
+              planned_weight_kg: s.planned_weight_kg,
+              done: Boolean(s.done),
+              skipped: Boolean(s.skipped),
+              extra: Boolean(s.extra)
             };
           })
         }));
@@ -1121,6 +1367,7 @@
         const actualPayload = {
           title: workoutData.title || activeWorkout.workout_id,
           completed_sets: completedSets,
+          skipped_sets: skippedSets,
           total_sets: totalSets,
           exercises: actualExercises
         };
@@ -1153,6 +1400,7 @@
           const refreshed = await apiCall('getAthleteDashboard');
           state.logs = refreshed.logs || [];
           state.workouts = refreshed.workouts || [];
+          state.selectedWorkoutId = state.workouts.length ? state.workouts[0].workout_id : null;
           if (state.user.rooli === 'coach') {
             state.coachData = await apiCall('getCoachDashboard');
           }
@@ -1283,6 +1531,7 @@
   function renderLogCardHtml(log) {
     const actual = log.toteutunut || safeParseJson(log.toteutunut_json);
     const title = (actual && actual.title) || log.workout_id || 'Harjoitus';
+    const isSkippedWorkout = Boolean(actual && actual.skipped);
     const rpeBadgeClass = Number(log.rpe_1_10) >= CONFIG.ALERT_THRESHOLDS.HIGH_RPE ? 'badge-red' : 'badge-blue';
     const missBadgeClass = Number(log.pummit_kpl) >= CONFIG.ALERT_THRESHOLDS.HIGH_MISSES ? 'badge-red' : 'badge-neutral';
     const readyBadgeClass = Number(log.vireystila_1_5) <= CONFIG.ALERT_THRESHOLDS.LOW_READINESS ? 'badge-gold' : 'badge-green';
@@ -1291,7 +1540,11 @@
     if (actual && Array.isArray(actual.exercises) && actual.exercises.length) {
       const rows = actual.exercises.map((ex) => {
         const setsSummary = (ex.sets || [])
-          .map((s) => (s.done ? '✓ ' : '○ ') + (s.reps || '') + '×' + (s.weight_kg || '') + 'kg')
+          .map((s) => {
+            const prefix = s.skipped ? '– ' : (s.done ? '✓ ' : '○ ');
+            const suffix = s.skipped ? ' (ohitettu)' : (s.extra ? ' (+)' : '');
+            return prefix + (s.reps || '') + '×' + (s.weight_kg || '') + 'kg' + suffix;
+          })
           .join(' · ');
         return '<li style="margin-bottom:4px;"><strong>' + escapeHtml(ex.name || '') + ':</strong> <span class="tabular muted">' + escapeHtml(setsSummary) + '</span></li>';
       }).join('');
@@ -1302,19 +1555,23 @@
         '</details>';
     }
 
+    const metricsHtml = isSkippedWorkout
+      ? '<span class="badge badge-gold">Harjoitus ohitettu</span>'
+      : (
+          '<span class="badge ' + readyBadgeClass + '">Vireys ' + escapeHtml(String(log.vireystila_1_5)) + '/5</span>' +
+          '<span class="badge ' + rpeBadgeClass + '">RPE ' + escapeHtml(String(log.rpe_1_10)) + '/10</span>' +
+          '<span class="badge ' + missBadgeClass + '">Pummit: ' + escapeHtml(String(log.pummit_kpl || 0)) + '</span>'
+        );
+
     return (
       '<article class="card log-card">' +
         '<div class="log-card-top">' +
           '<h3 class="log-card-title">' + escapeHtml(title) + '</h3>' +
           '<span class="muted small tabular">' + escapeHtml(formatDateFi(log.suoritettu_pvm)) + '</span>' +
         '</div>' +
-        '<div class="metric-strip tabular">' +
-          '<span class="badge ' + readyBadgeClass + '">Vireys ' + escapeHtml(String(log.vireystila_1_5)) + '/5</span>' +
-          '<span class="badge ' + rpeBadgeClass + '">RPE ' + escapeHtml(String(log.rpe_1_10)) + '/10</span>' +
-          '<span class="badge ' + missBadgeClass + '">Pummit: ' + escapeHtml(String(log.pummit_kpl || 0)) + '</span>' +
-        '</div>' +
+        '<div class="metric-strip tabular">' + metricsHtml + '</div>' +
         (log.onnistumiset_huomiot
-          ? '<div class="log-text-block is-success"><strong>Onnistumiset:</strong> ' + escapeHtml(log.onnistumiset_huomiot) + '</div>'
+          ? '<div class="log-text-block ' + (isSkippedWorkout ? '' : 'is-success') + '" style="' + (isSkippedWorkout ? 'background:var(--tak-gold-soft);color:#543605;' : '') + '"><strong>' + (isSkippedWorkout ? 'Syy:' : 'Onnistumiset:') + '</strong> ' + escapeHtml(log.onnistumiset_huomiot) + '</div>'
           : '') +
         (log.haasteet_kivut
           ? '<div class="log-text-block is-challenge"><strong>Haasteet / kivut:</strong> ' + escapeHtml(log.haasteet_kivut) + '</div>'
