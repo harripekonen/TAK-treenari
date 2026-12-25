@@ -466,6 +466,33 @@
       return { ok: true, user: stripPin(user), pr_history: prHistory };
     }
 
+    if (req.action === 'updateProfile') {
+      const targetId = String(req.target_athlete_id || user.athlete_id).trim().toLowerCase();
+      if (targetId !== user.athlete_id.toLowerCase() && user.rooli !== 'coach') {
+        throw new Error('Voit muokata vain omaa profiiliasi.');
+      }
+      const target = db.athletes.find((a) => a.athlete_id.toLowerCase() === targetId);
+      if (!target) throw new Error('Urheilijaprofiilia ei löytynyt.');
+      const p = req.profile || req;
+      ['vahvuudet', 'heikkoudet', 'vammat_rajoitteet', 'palautumisprofiili'].forEach((f) => {
+        if (Object.prototype.hasOwnProperty.call(p, f)) target[f] = String(p[f] || '').trim();
+      });
+      if (Object.prototype.hasOwnProperty.call(p, 'syntymavuosi')) {
+        target.syntymavuosi = p.syntymavuosi === '' ? '' : Number(p.syntymavuosi);
+      }
+      if (Object.prototype.hasOwnProperty.call(p, 'sukupuoli')) {
+        target.sukupuoli = String(p.sukupuoli || '').trim().toUpperCase();
+      }
+      if (Object.prototype.hasOwnProperty.call(p, 'paino_kg')) {
+        target.paino_kg = p.paino_kg === '' ? '' : Number(p.paino_kg);
+      }
+      if (target.syntymavuosi) {
+        target.ikaluokka = deriveAgeInfo(target.syntymavuosi, target.sukupuoli, target.ikaluokka).ageClass;
+      }
+      saveDemoDb(db);
+      return { ok: true, user: stripPin(target) };
+    }
+
     if (req.action === 'addPrRecord') {
       const liike = String(req.liike || '').trim();
       const toistot = String(req.toistot || '1RM').trim().toUpperCase();
@@ -862,7 +889,7 @@
 
     let html = '';
 
-    // Valitsin jos useampia julkaistuja treenejä
+    // Valitsin jos useampia julkaistuja treenejä (ilman päivämääriä — urheilija tekee omassa tahdissaan)
     if (state.workouts.length > 1) {
       html += '<div class="workout-tabs">';
       state.workouts.forEach((w) => {
@@ -870,7 +897,7 @@
         const isActive = w.workout_id === activeWorkout.workout_id;
         html +=
           '<button type="button" class="workout-tab-pill ' + (isActive ? 'is-active' : '') + '" data-select-workout="' + escapeHtml(w.workout_id) + '">' +
-            escapeHtml(t.title || w.workout_id) + ' · ' + escapeHtml(formatDateFi(w.suunniteltu_pvm)) +
+            escapeHtml(t.title || w.workout_id) +
           '</button>';
       });
       html += '</div>';
@@ -884,7 +911,6 @@
           '<span class="badge badge-green">' + escapeHtml(activeWorkout.tila || 'Julkaistu') + '</span>' +
         '</div>' +
         '<div class="workout-hero-meta tabular">' +
-          '<span>Suunniteltu: <strong>' + escapeHtml(formatDateFi(activeWorkout.suunniteltu_pvm)) + '</strong></span>' +
           '<span>Tunnus: ' + escapeHtml(activeWorkout.workout_id) + '</span>' +
           '<span>Liikkeitä: ' + exercises.length + '</span>' +
         '</div>' +
@@ -1585,13 +1611,37 @@
    * 7. OMA PROFIILI & 1RM-MAKSIMIT
    * ========================================================================== */
 
+  function deriveAgeInfo(birthYear, gender, fallbackClass) {
+    const y = Number(birthYear);
+    if (!y || isNaN(y) || y < 1920 || y > 2025) {
+      return { age: null, ageClass: String(fallbackClass || '').trim() };
+    }
+    const age = new Date().getFullYear() - y;
+    const g = String(gender || '').trim().toUpperCase();
+    const prefix = g === 'N' ? 'N' : (g === 'M' ? 'M' : 'Masters ');
+    let ageClass = 'Yleinen';
+    if (age >= 35) {
+      ageClass = prefix + (Math.floor(age / 5) * 5);
+    } else if (age <= 15) {
+      ageClass = 'U15';
+    } else if (age <= 17) {
+      ageClass = 'U17';
+    } else if (age <= 20) {
+      ageClass = 'U20';
+    } else if (age <= 23) {
+      ageClass = 'U23';
+    }
+    return { age: age, ageClass: ageClass };
+  }
+
   function renderProfilePanel() {
     const container = document.getElementById('panel-profile');
     const u = state.user;
     const total = calcOlympicTotal(u);
     const prList = Array.isArray(state.prHistory) ? state.prHistory : [];
+    const ageInfo = deriveAgeInfo(u.syntymavuosi, u.sukupuoli, u.ikaluokka);
 
-    // Etsitään kullekin 6 pääliikkeelle viimeisin 1RM-päivämäärä
+    // Etsitään kullekin pääliikkeelle viimeisin 1RM-päivämäärä
     const latestDateByField = {};
     prList.forEach((r) => {
       if (String(r.toistot || '1RM').toUpperCase() !== '1RM') return;
@@ -1619,16 +1669,19 @@
 
     container.innerHTML =
       '<div class="section-header">' +
-        '<div><h2>Oma profiili & maksimit</h2><p class="muted small">Päivitä 1RM-ennätykset päivämäärällä — jokainen muutos jää talteen ennätyshistoriaan.</p></div>' +
+        '<div><h2>Oma profiili & maksimit</h2><p class="muted small">Profiilitiedot ja ohjeistus auttavat valmentajaa ja Geminiä räätälöimään ohjelmat juuri sinulle.</p></div>' +
       '</div>' +
 
       '<section class="card">' +
         '<div class="profile-hero">' +
           '<div>' +
             '<h3 style="font-size:1.75rem;">' + escapeHtml(u.nimi) + '</h3>' +
-            '<div class="metric-strip" style="margin-top:8px;margin-bottom:0;">' +
+            '<div class="metric-strip tabular" style="margin-top:8px;margin-bottom:0;">' +
               '<span class="badge badge-navy">' + escapeHtml(u.ryhma || 'TAK') + '</span>' +
-              (u.ikaluokka ? '<span class="badge badge-blue">' + escapeHtml(u.ikaluokka) + '</span>' : '') +
+              (ageInfo.ageClass
+                ? '<span class="badge badge-blue">' + escapeHtml(ageInfo.ageClass) + (ageInfo.age ? ' · ' + ageInfo.age + ' v' : '') + '</span>'
+                : '') +
+              (u.paino_kg ? '<span class="badge badge-green">' + escapeHtml(String(u.paino_kg)) + ' kg</span>' : '') +
               '<span class="badge badge-neutral">' + escapeHtml(u.athlete_id) + '</span>' +
             '</div>' +
           '</div>' +
@@ -1638,12 +1691,50 @@
           '</div>' +
         '</div>' +
 
-        '<div class="profile-notes-grid">' +
-          '<div class="profile-note-item"><strong>Vahvuudet</strong><span>' + escapeHtml(u.vahvuudet || '–') + '</span></div>' +
-          '<div class="profile-note-item"><strong>Kehityskohteet / heikkoudet</strong><span>' + escapeHtml(u.heikkoudet || '–') + '</span></div>' +
-          '<div class="profile-note-item"><strong>Vammat ja rajoitteet</strong><span>' + escapeHtml(u.vammat_rajoitteet || 'Ei merkittyjä rajoitteita') + '</span></div>' +
-          '<div class="profile-note-item"><strong>Palautumisprofiili</strong><span>' + escapeHtml(u.palautumisprofiili || '–') + '</span></div>' +
-        '</div>' +
+        '<form id="profile-edit-form" style="margin-top:14px;">' +
+          '<div class="maxes-grid">' +
+            '<div class="field" style="margin-bottom:0;">' +
+              '<label for="prof-birthyear">Syntymävuosi</label>' +
+              '<input id="prof-birthyear" type="number" min="1920" max="2025" step="1" class="tabular" placeholder="esim. 1972" value="' + escapeHtml(String(u.syntymavuosi || '')) + '">' +
+              '<span id="prof-age-preview" class="max-date-hint tabular">' + (ageInfo.age ? 'Ikäluokka: ' + escapeHtml(ageInfo.ageClass) + ' (' + ageInfo.age + ' v)' : 'Ikäluokka lasketaan automaattisesti') + '</span>' +
+            '</div>' +
+            '<div class="field" style="margin-bottom:0;">' +
+              '<label for="prof-gender">Sarja / sukupuoli</label>' +
+              '<select id="prof-gender">' +
+                '<option value="" ' + (!u.sukupuoli ? 'selected' : '') + '>Ei valittu</option>' +
+                '<option value="M" ' + (u.sukupuoli === 'M' ? 'selected' : '') + '>Mies (M)</option>' +
+                '<option value="N" ' + (u.sukupuoli === 'N' ? 'selected' : '') + '>Nainen (N)</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="field" style="margin-bottom:0;">' +
+              '<label for="prof-weight">Oma paino (kg)</label>' +
+              '<input id="prof-weight" type="number" min="20" max="250" step="0.1" class="tabular" placeholder="esim. 84.5" value="' + escapeHtml(String(u.paino_kg || '')) + '">' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="profile-notes-grid" style="margin-top:14px;">' +
+            '<div class="field" style="margin-bottom:0;">' +
+              '<label for="prof-strengths">Vahvuudet</label>' +
+              '<textarea id="prof-strengths" placeholder="esim. Vahva jalkavoima, kyykyt kovia suhteessa lajituloksiin…">' + escapeHtml(u.vahvuudet || '') + '</textarea>' +
+            '</div>' +
+            '<div class="field" style="margin-bottom:0;">' +
+              '<label for="prof-weaknesses">Kehityskohteet / heikkoudet</label>' +
+              '<textarea id="prof-weaknesses" placeholder="esim. Lajitekniikkaan pitää panostaa, vastaanoton varmuus…">' + escapeHtml(u.heikkoudet || '') + '</textarea>' +
+            '</div>' +
+            '<div class="field" style="margin-bottom:0;">' +
+              '<label for="prof-injuries">Vammat ja rajoitteet</label>' +
+              '<textarea id="prof-injuries" placeholder="esim. Oikea polvi / tenniskyynärpää…">' + escapeHtml(u.vammat_rajoitteet || '') + '</textarea>' +
+            '</div>' +
+            '<div class="field" style="margin-bottom:0;">' +
+              '<label for="prof-recovery">Palautumisprofiili & ohjeistus AI:lle (Gemini)</label>' +
+              '<textarea id="prof-recovery" placeholder="esim. Palautuminen hidastunut — 3 kovaa kolmosta kannattaa muokata niin, että viimeinen on kakkonen tai jätetään väliin…">' + escapeHtml(u.palautumisprofiili || '') + '</textarea>' +
+            '</div>' +
+          '</div>' +
+
+          '<div style="margin-top:14px;">' +
+            '<button id="save-profile-btn" type="submit" class="btn btn-primary btn-block">Tallenna profiili & AI-ohjeistus</button>' +
+          '</div>' +
+        '</form>' +
       '</section>' +
 
       '<section class="card">' +
@@ -1668,6 +1759,50 @@
       '</section>' +
 
       prSectionHtml;
+
+    // Live ikäluokka-esikatselu syntymävuotta tai sukupuolta muokatessa
+    const birthInput = document.getElementById('prof-birthyear');
+    const genderSelect = document.getElementById('prof-gender');
+    const agePreview = document.getElementById('prof-age-preview');
+    const updateAgePreview = () => {
+      const info = deriveAgeInfo(birthInput.value, genderSelect.value, '');
+      agePreview.textContent = info.age
+        ? 'Ikäluokka: ' + info.ageClass + ' (' + info.age + ' v)'
+        : 'Ikäluokka lasketaan automaattisesti';
+    };
+    if (birthInput && genderSelect && agePreview) {
+      birthInput.addEventListener('input', updateAgePreview);
+      genderSelect.addEventListener('change', updateAgePreview);
+    }
+
+    document.getElementById('profile-edit-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      const btn = document.getElementById('save-profile-btn');
+      btn.disabled = true;
+      btn.textContent = 'Tallennetaan…';
+
+      const profile = {
+        syntymavuosi: document.getElementById('prof-birthyear').value.trim(),
+        sukupuoli: document.getElementById('prof-gender').value,
+        paino_kg: document.getElementById('prof-weight').value.trim(),
+        vahvuudet: document.getElementById('prof-strengths').value.trim(),
+        heikkoudet: document.getElementById('prof-weaknesses').value.trim(),
+        vammat_rajoitteet: document.getElementById('prof-injuries').value.trim(),
+        palautumisprofiili: document.getElementById('prof-recovery').value.trim()
+      };
+
+      try {
+        const res = await apiCall('updateProfile', { profile: profile });
+        state.user = res.user;
+        renderProfilePanel();
+        showToast('Profiili ja AI-ohjeistus tallennettu!', 'success');
+      } catch (err) {
+        showToast(err.message || 'Profiilin tallennus epäonnistui.', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Tallenna profiili & AI-ohjeistus';
+      }
+    });
 
     document.getElementById('maxes-form').addEventListener('submit', async function (e) {
       e.preventDefault();
@@ -2141,13 +2276,13 @@
           : '<p class="muted small" style="margin-top:8px;">Ei vielä ennätyshistoriaa.</p>';
 
         const workoutsListHtml = athWorkouts.length
-          ? athWorkouts.slice(0, 4).map((w) => {
+          ? athWorkouts.slice(0, 6).map((w) => {
               const t = w.treeni || safeParseJson(w.treeni_json) || {};
               return (
                 '<div style="padding:8px 0;border-bottom:1px solid var(--border-subtle);">' +
                   '<div style="display:flex;justify-content:space-between;gap:8px;">' +
                     '<strong>' + escapeHtml(t.title || w.workout_id) + '</strong>' +
-                    '<span class="badge ' + (w.tila === 'Julkaistu' ? 'badge-green' : 'badge-neutral') + '">' + escapeHtml(w.tila) + ' · ' + escapeHtml(formatDateFi(w.suunniteltu_pvm)) + '</span>' +
+                    '<span class="badge ' + (w.tila === 'Julkaistu' ? 'badge-green' : 'badge-neutral') + '">' + escapeHtml(w.tila) + '</span>' +
                   '</div>' +
                   (w.ai_muutokset ? '<p class="small muted" style="margin-top:4px;">AI: ' + escapeHtml(w.ai_muutokset) + '</p>' : '') +
                 '</div>'
@@ -2155,15 +2290,19 @@
             }).join('')
           : '<p class="muted small" style="margin-top:8px;">Ei suunniteltuja treenejä.</p>';
 
+        const athAge = deriveAgeInfo(ath.syntymavuosi, ath.sukupuoli, ath.ikaluokka);
+        const safeId = escapeHtml(ath.athlete_id);
+
         html +=
-          '<article class="card athlete-card" id="athlete-card-' + escapeHtml(ath.athlete_id) + '" style="' + (isHighlighted ? 'border:2px solid var(--tak-crimson);' : '') + '">' +
+          '<article class="card athlete-card" id="athlete-card-' + safeId + '" style="' + (isHighlighted ? 'border:2px solid var(--tak-crimson);' : '') + '">' +
             '<div class="athlete-card-head">' +
               '<div>' +
                 '<h3 style="font-size:1.6rem;">' + escapeHtml(ath.nimi) + '</h3>' +
-                '<div class="metric-strip" style="margin-top:4px;margin-bottom:0;">' +
+                '<div class="metric-strip tabular" style="margin-top:4px;margin-bottom:0;">' +
                   '<span class="badge badge-navy">' + escapeHtml(ath.ryhma) + '</span>' +
-                  (ath.ikaluokka ? '<span class="badge badge-blue">' + escapeHtml(ath.ikaluokka) + '</span>' : '') +
-                  '<span class="badge badge-neutral">' + escapeHtml(ath.athlete_id) + '</span>' +
+                  (athAge.ageClass ? '<span class="badge badge-blue">' + escapeHtml(athAge.ageClass) + (athAge.age ? ' · ' + athAge.age + ' v' : '') + '</span>' : '') +
+                  (ath.paino_kg ? '<span class="badge badge-green">' + escapeHtml(String(ath.paino_kg)) + ' kg</span>' : '') +
+                  '<span class="badge badge-neutral">' + safeId + '</span>' +
                 '</div>' +
               '</div>' +
               '<div class="badge badge-navy tabular" style="font-size:0.9rem;padding:6px 12px;">Yhteistulos ' + (total > 0 ? total + ' kg' : '–') + '</div>' +
@@ -2175,8 +2314,41 @@
               '<div class="profile-note-item"><strong>Vahvuudet</strong><span>' + escapeHtml(ath.vahvuudet || '–') + '</span></div>' +
               '<div class="profile-note-item"><strong>Heikkoudet</strong><span>' + escapeHtml(ath.heikkoudet || '–') + '</span></div>' +
               '<div class="profile-note-item"><strong>Vammat / rajoitteet</strong><span>' + escapeHtml(ath.vammat_rajoitteet || 'Ei rajoitteita') + '</span></div>' +
-              '<div class="profile-note-item"><strong>Palautumisprofiili</strong><span>' + escapeHtml(ath.palautumisprofiili || '–') + '</span></div>' +
+              '<div class="profile-note-item"><strong>Palautumisprofiili & AI-ohjeistus</strong><span>' + escapeHtml(ath.palautumisprofiili || '–') + '</span></div>' +
             '</div>' +
+
+            '<details class="athlete-details-drawer">' +
+              '<summary>Muokkaa profiilia & Gemini-ohjeistusta</summary>' +
+              '<form class="coach-profile-form" data-coach-edit-athlete="' + safeId + '" style="margin-top:10px;">' +
+                '<div class="maxes-grid">' +
+                  '<div class="field" style="margin-bottom:0;">' +
+                    '<label>Syntymävuosi</label>' +
+                    '<input name="syntymavuosi" type="number" min="1920" max="2025" class="tabular" value="' + escapeHtml(String(ath.syntymavuosi || '')) + '">' +
+                  '</div>' +
+                  '<div class="field" style="margin-bottom:0;">' +
+                    '<label>Sarja (M/N)</label>' +
+                    '<select name="sukupuoli">' +
+                      '<option value="" ' + (!ath.sukupuoli ? 'selected' : '') + '>Ei valittu</option>' +
+                      '<option value="M" ' + (ath.sukupuoli === 'M' ? 'selected' : '') + '>Mies (M)</option>' +
+                      '<option value="N" ' + (ath.sukupuoli === 'N' ? 'selected' : '') + '>Nainen (N)</option>' +
+                    '</select>' +
+                  '</div>' +
+                  '<div class="field" style="margin-bottom:0;">' +
+                    '<label>Paino (kg)</label>' +
+                    '<input name="paino_kg" type="number" min="20" max="250" step="0.1" class="tabular" value="' + escapeHtml(String(ath.paino_kg || '')) + '">' +
+                  '</div>' +
+                '</div>' +
+                '<div class="profile-notes-grid" style="margin-top:10px;">' +
+                  '<div class="field" style="margin-bottom:0;"><label>Vahvuudet</label><textarea name="vahvuudet">' + escapeHtml(ath.vahvuudet || '') + '</textarea></div>' +
+                  '<div class="field" style="margin-bottom:0;"><label>Heikkoudet</label><textarea name="heikkoudet">' + escapeHtml(ath.heikkoudet || '') + '</textarea></div>' +
+                  '<div class="field" style="margin-bottom:0;"><label>Vammat / rajoitteet</label><textarea name="vammat_rajoitteet">' + escapeHtml(ath.vammat_rajoitteet || '') + '</textarea></div>' +
+                  '<div class="field" style="margin-bottom:0;"><label>Palautumisprofiili & AI-ohjeistus</label><textarea name="palautumisprofiili">' + escapeHtml(ath.palautumisprofiili || '') + '</textarea></div>' +
+                '</div>' +
+                '<div style="margin-top:10px;">' +
+                  '<button type="submit" class="btn btn-primary btn-sm">Tallenna urheilijan profiili</button>' +
+                '</div>' +
+              '</form>' +
+            '</details>' +
 
             '<details class="athlete-details-drawer" ' + (isHighlighted ? 'open' : '') + '>' +
               '<summary>Viimeisimmät treenilokit (' + athLogs.length + ')</summary>' +
@@ -2197,6 +2369,40 @@
     }
 
     container.innerHTML = html;
+
+    // Valmentajan profiilinmuokkauslomakkeet
+    container.querySelectorAll('.coach-profile-form').forEach((form) => {
+      form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const targetId = form.getAttribute('data-coach-edit-athlete');
+        const btn = form.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        btn.textContent = 'Tallennetaan…';
+
+        const fd = new FormData(form);
+        const profile = {
+          syntymavuosi: String(fd.get('syntymavuosi') || '').trim(),
+          sukupuoli: String(fd.get('sukupuoli') || '').trim(),
+          paino_kg: String(fd.get('paino_kg') || '').trim(),
+          vahvuudet: String(fd.get('vahvuudet') || '').trim(),
+          heikkoudet: String(fd.get('heikkoudet') || '').trim(),
+          vammat_rajoitteet: String(fd.get('vammat_rajoitteet') || '').trim(),
+          palautumisprofiili: String(fd.get('palautumisprofiili') || '').trim()
+        };
+
+        try {
+          await apiCall('updateProfile', { target_athlete_id: targetId, profile: profile });
+          state.coachData = await apiCall('getCoachDashboard');
+          renderCoachAthletesPanel();
+          showToast('Urheilijan profiili ja AI-ohjeistus tallennettu!', 'success');
+        } catch (err) {
+          showToast(err.message || 'Profiilin tallennus epäonnistui.', 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Tallenna urheilijan profiili';
+        }
+      });
+    });
 
     const searchInput = document.getElementById('coach-athlete-search');
     if (searchInput) {

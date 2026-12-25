@@ -137,6 +137,9 @@ function routeRequest_(action, payload) {
     case 'updateMaxes':
       return jsonResponse_(handleUpdateMaxes_(user, payload));
 
+    case 'updateProfile':
+      return jsonResponse_(handleUpdateProfile_(user, payload));
+
     case 'addPrRecord':
       return jsonResponse_(handleAddPrRecord_(user, payload));
 
@@ -200,13 +203,43 @@ function isCoach_(user) {
   return String(user.rooli || '').trim().toLowerCase() === 'coach';
 }
 
+function deriveAgeClass_(birthYear, gender, fallback) {
+  const y = Number(birthYear);
+  if (!y || isNaN(y) || y < 1920 || y > 2025) {
+    return String(fallback || '').trim();
+  }
+  const currentYear = Number(Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy'));
+  const age = currentYear - y;
+  const g = String(gender || '').trim().toUpperCase();
+  const prefix = g === 'N' ? 'N' : (g === 'M' ? 'M' : 'Masters ');
+
+  if (age >= 35) {
+    const bracket = Math.floor(age / 5) * 5;
+    return prefix + bracket;
+  }
+  if (age <= 15) return 'U15';
+  if (age <= 17) return 'U17';
+  if (age <= 20) return 'U20';
+  if (age <= 23) return 'U23';
+  return 'Yleinen';
+}
+
 function sanitizeAthlete_(row) {
+  const birthYear = toNumberOrEmpty_(row.syntymavuosi);
+  const gender = String(row.sukupuoli || '').trim().toUpperCase();
+  const derivedClass = birthYear
+    ? deriveAgeClass_(birthYear, gender, row.ikaluokka)
+    : String(row.ikaluokka || '').trim();
+
   return {
     athlete_id: String(row.athlete_id || '').trim(),
     nimi: String(row.nimi || '').trim(),
     ryhma: String(row.ryhma || '').trim(),
     rooli: String(row.rooli || 'athlete').trim().toLowerCase(),
-    ikaluokka: String(row.ikaluokka || '').trim(),
+    ikaluokka: derivedClass,
+    syntymavuosi: birthYear,
+    sukupuoli: gender,
+    paino_kg: toNumberOrEmpty_(row.paino_kg),
     tempaus_1rm: toNumberOrEmpty_(row.tempaus_1rm),
     raaka_tempaus_1rm: toNumberOrEmpty_(row.raaka_tempaus_1rm),
     kyykkytempaus_1rm: toNumberOrEmpty_(row.kyykkytempaus_1rm),
@@ -225,6 +258,140 @@ function sanitizeAthlete_(row) {
     vammat_rajoitteet: String(row.vammat_rajoitteet || '').trim(),
     palautumisprofiili: String(row.palautumisprofiili || '').trim()
   };
+}
+
+function handleUpdateProfile_(user, payload) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.ATHLETES);
+    const myId = String(user.athlete_id || '').trim();
+    const targetId = String(payload.target_athlete_id || myId).trim();
+
+    // Urheilija saa muokata vain omaa profiiliaan; valmentaja myös oman ryhmänsä urheilijoita
+    if (targetId.toLowerCase() !== myId.toLowerCase() && !isCoach_(user)) {
+      return { ok: false, code: 'FORBIDDEN', error: 'Voit muokata vain omaa profiiliasi.' };
+    }
+
+    let data = sheet.getDataRange().getValues();
+    if (data.length < 2) {
+      return { ok: false, error: 'Urheilijat-välilehti on tyhjä.' };
+    }
+
+    let headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const ensureCols = ['syntymavuosi', 'sukupuoli', 'paino_kg'];
+    let addedCol = false;
+    ensureCols.forEach(function (colName) {
+      if (headers.indexOf(colName) === -1) {
+        sheet.getRange(1, headers.length + 1).setValue(colName);
+        headers.push(colName);
+        addedCol = true;
+      }
+    });
+    if (addedCol) {
+      data = sheet.getDataRange().getValues();
+    }
+
+    const idColIndex = headers.indexOf('athlete_id');
+    const groupColIndex = headers.indexOf('ryhma');
+    if (idColIndex === -1) {
+      return { ok: false, error: 'Urheilijat-välilehdeltä puuttuu athlete_id-sarake.' };
+    }
+
+    let targetRowNum = -1;
+    let targetGroup = '';
+    for (let r = 1; r < data.length; r++) {
+      if (String(data[r][idColIndex] || '').trim().toLowerCase() === targetId.toLowerCase()) {
+        targetRowNum = r + 1;
+        targetGroup = groupColIndex !== -1 ? String(data[r][groupColIndex] || '').trim() : '';
+        break;
+      }
+    }
+
+    if (targetRowNum === -1) {
+      return { ok: false, error: 'Urheilijaprofiilia ei löytynyt.' };
+    }
+
+    if (
+      targetId.toLowerCase() !== myId.toLowerCase() &&
+      !isGroupAllowedForCoach_(user, targetGroup)
+    ) {
+      return { ok: false, code: 'FORBIDDEN', error: 'Sinulla ei ole oikeutta muokata tämän ryhmän urheilijaa.' };
+    }
+
+    const p = payload.profile && typeof payload.profile === 'object' ? payload.profile : payload;
+    const textFields = ['vahvuudet', 'heikkoudet', 'vammat_rajoitteet', 'palautumisprofiili'];
+    textFields.forEach(function (field) {
+      if (!Object.prototype.hasOwnProperty.call(p, field)) return;
+      const colIdx = headers.indexOf(field);
+      if (colIdx !== -1) {
+        sheet.getRange(targetRowNum, colIdx + 1).setValue(String(p[field] || '').trim());
+      }
+    });
+
+    let updatedBirthYear = null;
+    if (Object.prototype.hasOwnProperty.call(p, 'syntymavuosi')) {
+      const colIdx = headers.indexOf('syntymavuosi');
+      const rawY = p.syntymavuosi;
+      if (rawY === '' || rawY === null || rawY === undefined) {
+        sheet.getRange(targetRowNum, colIdx + 1).setValue('');
+      } else {
+        const y = Number(rawY);
+        if (isNaN(y) || y < 1920 || y > 2025) {
+          throw new Error('Syntymävuoden tulee olla välillä 1920–2025.');
+        }
+        sheet.getRange(targetRowNum, colIdx + 1).setValue(y);
+        updatedBirthYear = y;
+      }
+    }
+
+    let updatedGender = null;
+    if (Object.prototype.hasOwnProperty.call(p, 'sukupuoli')) {
+      const colIdx = headers.indexOf('sukupuoli');
+      const g = String(p.sukupuoli || '').trim().toUpperCase();
+      sheet.getRange(targetRowNum, colIdx + 1).setValue(g);
+      updatedGender = g;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(p, 'paino_kg')) {
+      const colIdx = headers.indexOf('paino_kg');
+      const rawW = p.paino_kg;
+      if (rawW === '' || rawW === null || rawW === undefined) {
+        sheet.getRange(targetRowNum, colIdx + 1).setValue('');
+      } else {
+        const w = Number(String(rawW).replace(',', '.'));
+        if (isNaN(w) || w < 20 || w > 250) {
+          throw new Error('Painon tulee olla välillä 20–250 kg.');
+        }
+        sheet.getRange(targetRowNum, colIdx + 1).setValue(w);
+      }
+    }
+
+    // Päivitetään ikäluokka automaattisesti syntymävuodesta ja sukupuolesta
+    const classColIdx = headers.indexOf('ikaluokka');
+    if (classColIdx !== -1) {
+      const yColIdx = headers.indexOf('syntymavuosi');
+      const gColIdx = headers.indexOf('sukupuoli');
+      const effYear = updatedBirthYear !== null ? updatedBirthYear : (yColIdx !== -1 ? data[targetRowNum - 1][yColIdx] : '');
+      const effGender = updatedGender !== null ? updatedGender : (gColIdx !== -1 ? data[targetRowNum - 1][gColIdx] : '');
+      if (effYear) {
+        const derived = deriveAgeClass_(effYear, effGender, data[targetRowNum - 1][classColIdx]);
+        sheet.getRange(targetRowNum, classColIdx + 1).setValue(derived);
+      }
+    }
+
+    const refreshedRow = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES).filter(function (a) {
+      return String(a.athlete_id || '').trim().toLowerCase() === targetId.toLowerCase();
+    })[0];
+
+    return {
+      ok: true,
+      user: sanitizeAthlete_(refreshedRow)
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /* ============================================================================
