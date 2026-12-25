@@ -30,18 +30,27 @@ Tietokanta sisältää 4 välilehteä:
 
 ---
 
-## 2. Google Apps Scriptin julkaisu Web Appina
+## 2. Google Apps Scriptin julkaisu Web Appina (minimoiduilla oikeuksilla)
 
+Skripti on rajattu käyttämään **vain kahta minimioikeutta**:
+- `spreadsheets.currentonly` — pääsy **ainoastaan** tähän yhteen `TAK_Valmennus_PoC`-taulukkoon (ei muihin Drive/Docs/Sheets-tiedostoihin)
+- `gmail.readonly` — **vain lukuoikeus** Gmailiin (ei lähetys-, muokkaus- eikä poisto-oikeutta)
+
+### Käyttöönotto
 1. Avaa Google Sheets -tiedosto **TAK_Valmennus_PoC**.
 2. Valitse ylävalikosta **Laajennukset → Apps Script**.
-3. Poista oletuskoodi ja kopioi koko tiedoston [`apps-script/Code.gs`](apps-script/Code.gs) sisältö editoriin. Tallenna projekti (esim. nimellä `TAK_Valmennus_API`).
-4. Klikkaa oikeasta yläkulmasta **Ota käyttöön (Deploy) → Uusi käyttöönotto (New deployment)**.
-5. Valitse tyypiksi **Verkkosovellus (Web app)** ja aseta:
+3. Ota manifestitiedosto näkyviin: klikkaa vasemmalta **Projektiasetukset (hammasratas)** → rastita **Näytä "appsscript.json"-manifestitiedosto editorissa**.
+4. Palaa **Editoriin (`<>`)**:
+   - Avaa `appsscript.json` ja korvaa sen sisältö tiedostolla [`apps-script/appsscript.json`](apps-script/appsscript.json) *(tämä aktivoi samalla Gmail API v1:n ja lukitsee oikeudet vain `spreadsheets.currentonly`- ja `gmail.readonly`-scopeihin)*.
+   - Avaa `Code.gs` ja korvaa sen sisältö tiedostolla [`apps-script/Code.gs`](apps-script/Code.gs).
+   - Tallenna projekti (esim. nimellä `TAK_Valmennus_API`).
+5. Klikkaa oikeasta yläkulmasta **Ota käyttöön (Deploy) → Uusi käyttöönotto (New deployment)**.
+6. Valitse tyypiksi **Verkkosovellus (Web app)** ja aseta:
    - **Kuvaus:** `TAK-treenari API v1`
    - **Suorita nimellä (Execute as):** `Minä (Me)`
    - **Kellä on pääsy (Who has access):** `Kaikki (Anyone)`
      *(Sovelluksen oma `athlete_id` + `pin_koodi` -tarkistus rajaa datan käyttäjä- ja ryhmäkohtaisesti.)*
-6. Klikkaa **Ota käyttöön**, hyväksy pyydetyt oikeudet (Google Sheets + Gmail) ja kopioi saamasi **Verkkosovelluksen URL** (`https://script.google.com/macros/s/.../exec`).
+7. Klikkaa **Ota käyttöön**, hyväksy pyydetyt kaksi minimioikeutta ja kopioi saamasi **Verkkosovelluksen URL** (`https://script.google.com/macros/s/.../exec`).
 
 > **Huomio päivityksistä:** Jos muokkaat `Code.gs`-tiedostoa myöhemmin, valitse **Ota käyttöön → Hallinnoi käyttöönottoja → Muokkaa (kynäikoni) → Uusi versio**, jotta sama Web App -URL päivittyy.
 
@@ -49,12 +58,10 @@ Tietokanta sisältää 4 välilehteä:
 
 ## 3. Gmail-suodattimen ja ajastuksen asettaminen
 
-Automaatio hakee valmentajan lähettämät ohjelmasähköpostit Gmailista ja tallentaa niiden leipätekstin `Runko_Ohjelmat`-välilehdelle.
+Automaatio lukee valmentajan lähettämät ohjelmasähköpostit Gmailista **pelkällä lukuoikeudella (`gmail.readonly`)** ja tallentaa niiden leipätekstin `Runko_Ohjelmat`-välilehdelle. Jo käsiteltyjen viestien tunnisteet tallennetaan Apps Scriptin omaan muistiin (`PropertiesService`), joten skriptin ei tarvitse muokata Gmailia eikä tuoda samoja viestejä kahdesti.
 
-### A. Luo tunnisteet ja suodatin Gmailissa
-1. Luo Gmailissa tunnisteet:
-   - `TAK/Ohjelmat`
-   - `TAK/Käsitelty` *(Apps Script luo tämän tarvittaessa myös automaattisesti)*
+### A. Luo tunniste ja suodatin Gmailissa
+1. Luo Gmailissa tunniste `TAK/Ohjelmat` *(et tarvitse enää `TAK/Käsitelty`-tunnistetta, kun käytössä on pelkkä lukuoikeus)*.
 2. Avaa Gmailissa **Asetukset → Näytä kaikki asetukset → Suodattimet ja estetyt osoitteet → Luo uusi suodatin**:
    - **Lähettäjä:** valmentajan sähköpostiosoite (ja/tai **Aihe:** esim. `Harjoitus` tai `[Masters]`)
    - Valitse **Luo suodatin** → rastita **Käytä tunnistetta: `TAK/Ohjelmat`** → **Luo suodatin**.
@@ -62,10 +69,10 @@ Automaatio hakee valmentajan lähettämät ohjelmasähköpostit Gmailista ja tal
 > **Vinkki useille ryhmille:** Jos viestin otsikossa on hakasulkeissa ryhmän nimi (esim. `[Juniorit] Harjoitus 14`) tai viestin alussa rivi `Ryhmä: Juniorit`, skripti kirjaa ryhmän automaattisesti oikein. Muuten käytetään oletusryhmää `Masters`.
 
 ### B. Aseta automaattinen ajastus (15 min välein)
-- **Helpoin tapa:** Lataa Google Sheets uudelleen → yläpalkkiin ilmestyy valikko **TAK Valmennus → Asenna automaattinen Gmail-ajastus (15 min)**.
-- **Vaihtoehtoisesti Apps Script -editorissa:** Avaa vasemmalta **Triggerit (kellokuvake) → Lisää triggeri**:
-  - Suoritettava funktio: `fetchCoachEmails`
-  - Tapahtumalähde: `Aikaan perustuva` → `Minuuttiajastin` → `15 minuutin välein`.
+- Avaa Apps Script -editorissa vasemmalta **Triggerit (kellokuvake) → Lisää triggeri**:
+  - **Suoritettava funktio:** `fetchCoachEmails`
+  - **Tapahtumalähde:** `Aikaan perustuva` → `Minuuttiajastin` → `15 minuutin välein` → **Tallenna**.
+- Voit ajaa haun milloin tahansa myös käsin Google Sheetsin ylävalikosta **TAK Valmennus → Hae sähköpostiohjelmat nyt (Gmail)**.
 
 ---
 

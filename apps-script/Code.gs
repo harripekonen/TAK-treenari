@@ -1,12 +1,19 @@
 /**
+ * @OnlyCurrentDoc
+ *
  * Turun Atleettiklubi (TAK) — Valmennussovellus (PoC)
  * Google Apps Script -taustapalvelu (sidottu TAK_Valmennus_PoC Google Sheetsiin)
+ *
+ * Minimoidut käyttöoikeudet (määritelty appsscript.json-manifestissa):
+ * - https://www.googleapis.com/auth/spreadsheets.currentonly (VAIN tämä yksi Sheets-tiedosto)
+ * - https://www.googleapis.com/auth/gmail.readonly (VAIN lukuoikeus Gmailiin, ei lähetys-/muokkaus-/poisto-oikeutta)
  *
  * Ominaisuudet:
  * - JSON-rajapinta (doGet / doPost) GitHub Pages -käyttöliittymälle (CORS-yhteensopiva)
  * - Autentikointi athlete_id + pin_koodi -parilla Urheilijat-välilehdeltä
  * - Rooli- ja ryhmäpohjainen pääsynhallinta (skaalautuu useille ryhmille ja valmentajille)
- * - Gmail-automaatio fetchCoachEmails(): lukee TAK/Ohjelmat -> Runko_Ohjelmat -> TAK/Käsitelty
+ * - Gmail-tarkkailija fetchCoachEmails(): lukee TAK/Ohjelmat-viestit pelkällä lukuoikeudella
+ *   (Gmail API v1) ja pitää kirjaa tuoduista viesteistä skriptin omassa muistissa (PropertiesService).
  */
 
 const CONFIG = {
@@ -18,8 +25,9 @@ const CONFIG = {
   },
   GMAIL: {
     SOURCE_LABEL: 'TAK/Ohjelmat',
-    PROCESSED_LABEL: 'TAK/Käsitelty',
-    DEFAULT_GROUP: 'Masters'
+    DEFAULT_GROUP: 'Masters',
+    PROCESSED_IDS_KEY: 'PROCESSED_GMAIL_MESSAGE_IDS',
+    MAX_STORED_IDS: 500
   },
   PUBLISHED_STATUS: 'Julkaistu',
   TIMEZONE: 'Europe/Helsinki',
@@ -51,7 +59,7 @@ function doGet(e) {
       return jsonResponse_({
         ok: true,
         service: 'TAK-treenari API',
-        version: '1.0.0-poc',
+        version: '1.1.0-poc',
         timestamp: new Date().toISOString()
       });
     }
@@ -75,7 +83,7 @@ function doPost(e) {
       return jsonResponse_({
         ok: true,
         service: 'TAK-treenari API',
-        version: '1.0.0-poc',
+        version: '1.1.0-poc',
         timestamp: new Date().toISOString()
       });
     }
@@ -432,67 +440,162 @@ function handleGetCoachDashboard_(user) {
 }
 
 /* ============================================================================
- * 5. GMAIL-TARKKAILIJA (AJASTETTAVA FUNKTIO)
+ * 5. GMAIL-TARKKAILIJA (PELKKÄ LUKUOIKEUS: gmail.readonly + Gmail API v1)
  * ============================================================================
- * Hakee viestit tunnisteella "TAK/Ohjelmat" ilman tunnistetta "TAK/Käsitelty",
- * tallentaa viestin leipätekstin Runko_Ohjelmat-välilehdelle ja merkitsee
- * viestiketjun käsitellyksi tunnisteella "TAK/Käsitelty".
+ * Käyttää Gmail Advanced Serviceä (Gmail.Users.Messages) GmailAppin sijaan,
+ * jotta Google ei pyydä täysiä Gmail-oikeuksia (lähetys/muokkaus/poisto).
+ *
+ * Käsitellyt Gmail-viestitunnisteet tallennetaan PropertiesService-muistiin,
+ * jolloin Gmailiin ei tarvitse kirjoittaa tunnisteita ja sama viesti ei
+ * koskaan tuo duplikaattiriviä Runko_Ohjelmat-välilehdelle.
  */
 
 function fetchCoachEmails() {
-  const sourceLabelName = CONFIG.GMAIL.SOURCE_LABEL;
-  const processedLabelName = CONFIG.GMAIL.PROCESSED_LABEL;
+  if (typeof Gmail === 'undefined' || !Gmail.Users || !Gmail.Users.Messages) {
+    throw new Error(
+      'Gmail API -laajennus ei ole päällä. Kopioi apps-script/appsscript.json manifestiin tai lisää Palvelut -> Gmail API.'
+    );
+  }
 
-  const query = 'label:"' + sourceLabelName + '" -label:"' + processedLabelName + '"';
-  const threads = GmailApp.search(query, 0, 50);
+  const query = 'label:"' + CONFIG.GMAIL.SOURCE_LABEL + '"';
+  const listRes = Gmail.Users.Messages.list('me', { q: query, maxResults: 50 });
+  const messageRefs = (listRes && listRes.messages) ? listRes.messages : [];
 
-  if (!threads.length) {
-    Logger.log('Ei uusia käsittelemättömiä ohjelmaviestejä (' + query + ').');
+  if (!messageRefs.length) {
+    Logger.log('Ei ohjelmaviestejä haulla: ' + query);
     return { imported: 0 };
   }
 
-  const processedLabel =
-    GmailApp.getUserLabelByName(processedLabelName) ||
-    GmailApp.createLabel(processedLabelName);
+  const processedIds = getProcessedGmailIds_();
+  const processedSet = {};
+  processedIds.forEach(function (id) { processedSet[id] = true; });
 
   const sheet = getSheetOrThrow_(CONFIG.SHEETS.PROGRAMS);
   const headers = getHeaders_(sheet);
   let importedCount = 0;
 
-  threads.forEach(function (thread) {
-    const messages = thread.getMessages();
+  // Käsitellään vanhimmasta uusimpaan
+  messageRefs.reverse().forEach(function (ref) {
+    if (!ref || !ref.id || processedSet[ref.id]) {
+      return;
+    }
 
-    messages.forEach(function (msg) {
-      const subject = String(msg.getSubject() || 'Nimetön harjoitus').trim();
-      const plainBody = String(msg.getPlainBody() || '').trim();
-      const msgDate = msg.getDate() || new Date();
+    const msg = Gmail.Users.Messages.get('me', ref.id, { format: 'full' });
+    const subject = getGmailHeader_(msg, 'Subject') || 'Nimetön harjoitus';
+    const plainBody = extractGmailPlainBody_(msg).trim();
+    const internalMs = Number(msg.internalDate || Date.now());
+    const msgDate = new Date(internalMs);
 
-      const detectedGroup = detectGroupFromEmail_(subject, plainBody);
-      const cleanName = cleanProgramName_(subject);
-      const programId = 'PRG-' + Utilities.formatDate(msgDate, CONFIG.TIMEZONE, 'yyyyMMdd-HHmm') + '-' + (importedCount + 1);
+    const detectedGroup = detectGroupFromEmail_(subject, plainBody);
+    const cleanName = cleanProgramName_(subject);
+    const shortMsgId = String(ref.id).slice(-6).toUpperCase();
+    const programId = 'PRG-' + Utilities.formatDate(msgDate, CONFIG.TIMEZONE, 'yyyyMMdd') + '-' + shortMsgId;
 
-      const rowData = {
-        program_id: programId,
-        ryhma: detectedGroup,
-        harjoitus_nimi: cleanName,
-        raakateksti: plainBody,
-        kasitelty: 'Ei'
-      };
+    const rowData = {
+      program_id: programId,
+      ryhma: detectedGroup,
+      harjoitus_nimi: cleanName,
+      raakateksti: plainBody,
+      kasitelty: 'Ei'
+    };
 
-      const orderedRow = headers.map(function (h) {
-        return rowData.hasOwnProperty(h) ? rowData[h] : '';
-      });
-
-      sheet.appendRow(orderedRow);
-      importedCount++;
+    const orderedRow = headers.map(function (h) {
+      return rowData.hasOwnProperty(h) ? rowData[h] : '';
     });
 
-    // Merkitään koko ketju käsitellyksi
-    thread.addLabel(processedLabel);
+    sheet.appendRow(orderedRow);
+    processedIds.push(ref.id);
+    processedSet[ref.id] = true;
+    importedCount++;
   });
 
-  Logger.log('Tuotu ' + importedCount + ' runko-ohjelmaa Runko_Ohjelmat-välilehdelle.');
+  if (importedCount > 0) {
+    saveProcessedGmailIds_(processedIds);
+  }
+
+  Logger.log('Tuotu ' + importedCount + ' uutta runko-ohjelmaa Runko_Ohjelmat-välilehdelle.');
   return { imported: importedCount };
+}
+
+function getProcessedGmailIds_() {
+  const props = PropertiesService.getScriptProperties();
+  const raw = props.getProperty(CONFIG.GMAIL.PROCESSED_IDS_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveProcessedGmailIds_(ids) {
+  const trimmed = ids.slice(-CONFIG.GMAIL.MAX_STORED_IDS);
+  PropertiesService.getScriptProperties().setProperty(
+    CONFIG.GMAIL.PROCESSED_IDS_KEY,
+    JSON.stringify(trimmed)
+  );
+}
+
+function getGmailHeader_(message, headerName) {
+  const headers = (message && message.payload && message.payload.headers) ? message.payload.headers : [];
+  const target = headerName.toLowerCase();
+  for (let i = 0; i < headers.length; i++) {
+    if (String(headers[i].name || '').toLowerCase() === target) {
+      return String(headers[i].value || '').trim();
+    }
+  }
+  return '';
+}
+
+function extractGmailPlainBody_(message) {
+  if (!message || !message.payload) return '';
+  const plain = findMimePartBody_(message.payload, 'text/plain');
+  if (plain) return plain;
+
+  const html = findMimePartBody_(message.payload, 'text/html');
+  if (html) {
+    return html
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/p>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .trim();
+  }
+  return String(message.snippet || '');
+}
+
+function findMimePartBody_(part, targetMimeType) {
+  if (!part) return '';
+  if (part.mimeType === targetMimeType && part.body && part.body.data) {
+    return decodeGmailBodyData_(part.body.data);
+  }
+  if (Array.isArray(part.parts)) {
+    for (let i = 0; i < part.parts.length; i++) {
+      const found = findMimePartBody_(part.parts[i], targetMimeType);
+      if (found) return found;
+    }
+  }
+  return '';
+}
+
+/**
+ * Apps Scriptin Gmail Advanced Service voi palauttaa body.data-kentän
+ * joko tavutaulukkona (byte[]) tai base64url-merkkijonona.
+ */
+function decodeGmailBodyData_(data) {
+  if (!data) return '';
+  if (Array.isArray(data)) {
+    return Utilities.newBlob(data).getDataAsString('UTF-8');
+  }
+  if (typeof data === 'string') {
+    const bytes = Utilities.base64DecodeWebSafe(data);
+    return Utilities.newBlob(bytes).getDataAsString('UTF-8');
+  }
+  return '';
 }
 
 /**
@@ -519,38 +622,23 @@ function cleanProgramName_(subject) {
 }
 
 /**
- * Aja tämä kerran Apps Script -editorista luodaksesi automaattisen 15 min ajastuksen.
- */
-function installGmailTrigger() {
-  const triggers = ScriptApp.getProjectTriggers();
-  triggers.forEach(function (t) {
-    if (t.getHandlerFunction() === 'fetchCoachEmails') {
-      ScriptApp.deleteTrigger(t);
-    }
-  });
-
-  ScriptApp.newTrigger('fetchCoachEmails')
-    .timeBased()
-    .everyMinutes(15)
-    .create();
-
-  Logger.log('Ajastus asennettu: fetchCoachEmails ajetaan 15 minuutin välein.');
-}
-
-/**
- * Lisää kätevän valikon Google Sheetsin yläpalkkiin.
+ * Lisää kätevän valikon Google Sheetsin yläpalkkiin (ei vaadi ylimääräisiä OAuth-oikeuksia).
+ * Huom: Aseta 15 min automaattinen ajastus Apps Scriptin Triggerit-näkymästä (kellokuvake).
  */
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('TAK Valmennus')
     .addItem('Hae sähköpostiohjelmat nyt (Gmail)', 'runFetchCoachEmailsFromMenu_')
-    .addItem('Asenna automaattinen Gmail-ajastus (15 min)', 'installGmailTrigger')
     .addToUi();
 }
 
 function runFetchCoachEmailsFromMenu_() {
   const res = fetchCoachEmails();
-  SpreadsheetApp.getUi().alert('Gmail-haku valmis. Tuotu uusia ohjelmia: ' + res.imported);
+  SpreadsheetApp.getActiveSpreadsheet().toast(
+    'Tuotu uusia ohjelmia: ' + res.imported,
+    'TAK Valmennus – Gmail-haku',
+    5
+  );
 }
 
 /* ============================================================================
