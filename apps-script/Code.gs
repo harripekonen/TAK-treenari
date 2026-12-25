@@ -131,6 +131,9 @@ function routeRequest_(action, payload) {
     case 'saveWorkoutLog':
       return jsonResponse_(handleSaveWorkoutLog_(user, payload));
 
+    case 'skipWorkout':
+      return jsonResponse_(handleSkipWorkout_(user, payload));
+
     case 'updateMaxes':
       return jsonResponse_(handleUpdateMaxes_(user, payload));
 
@@ -327,6 +330,10 @@ function handleSaveWorkoutLog_(user, payload) {
 
     sheet.appendRow(orderedRow);
 
+    if (workoutId) {
+      updateWorkoutStatus_(myId, workoutId, 'Suoritettu');
+    }
+
     return {
       ok: true,
       log_id: logId,
@@ -334,6 +341,91 @@ function handleSaveWorkoutLog_(user, payload) {
     };
   } finally {
     lock.releaseLock();
+  }
+}
+
+function handleSkipWorkout_(user, payload) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const myId = String(user.athlete_id || '').trim();
+    const workoutId = String(payload.workout_id || '').trim();
+    const plannedDate = String(payload.suunniteltu_pvm || '').trim();
+    const skipDate = String(
+      payload.suoritettu_pvm || Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd')
+    ).trim();
+    const title = String(payload.title || workoutId || 'Harjoitus').trim();
+    const reason = String(payload.syy || payload.skip_reason || 'Harjoitus ohitettu').trim();
+
+    if (!workoutId) {
+      return { ok: false, error: 'Puuttuva workout_id.' };
+    }
+
+    updateWorkoutStatus_(myId, workoutId, 'Ohitettu');
+
+    const logId = 'LOG-' + Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd-HHmmss') + '-' + myId.toUpperCase();
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.LOGS);
+    const headers = getHeaders_(sheet);
+
+    const actualObj = {
+      title: title,
+      skipped: true,
+      skip_reason: reason,
+      completed_sets: 0,
+      total_sets: 0,
+      exercises: []
+    };
+
+    const rowData = {
+      log_id: logId,
+      workout_id: workoutId,
+      athlete_id: myId,
+      suunniteltu_pvm: plannedDate,
+      suoritettu_pvm: skipDate,
+      vireystila_1_5: '',
+      rpe_1_10: '',
+      pummit_kpl: 0,
+      onnistumiset_huomiot: 'Harjoitus ohitettu: ' + reason,
+      haasteet_kivut: '',
+      toteutunut_json: JSON.stringify(actualObj)
+    };
+
+    const orderedRow = headers.map(function (h) {
+      return rowData.hasOwnProperty(h) ? rowData[h] : '';
+    });
+    sheet.appendRow(orderedRow);
+
+    return {
+      ok: true,
+      log_id: logId,
+      workout_id: workoutId,
+      log: formatLogRow_(rowData)
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function updateWorkoutStatus_(athleteId, workoutId, newStatus) {
+  const sheet = getSheetOrThrow_(CONFIG.SHEETS.WORKOUTS);
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return;
+
+  const headers = data[0].map(function (h) { return String(h || '').trim(); });
+  const wCol = headers.indexOf('workout_id');
+  const aCol = headers.indexOf('athlete_id');
+  const tCol = headers.indexOf('tila');
+  if (wCol === -1 || aCol === -1 || tCol === -1) return;
+
+  for (let r = 1; r < data.length; r++) {
+    if (
+      String(data[r][wCol] || '').trim() === workoutId &&
+      String(data[r][aCol] || '').trim().toLowerCase() === athleteId.toLowerCase()
+    ) {
+      sheet.getRange(r + 1, tCol + 1).setValue(newStatus);
+      break;
+    }
   }
 }
 
