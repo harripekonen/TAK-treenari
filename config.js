@@ -9,7 +9,7 @@
  */
 window.TAK_CONFIG = {
   // Aseta tähän julkaistun Google Apps Script Web Appin URL:
-  API_URL: '',
+  API_URL: 'https://script.google.com/macros/s/AKfycbwmliuGcIS0FumXRzK7mlFmeHSjMeFSu3qoA6ibt4UqnwFXTTHwlXfhpCcYI2u8n54/exec',
 
   // Seuran perustiedot (näytetään käyttöliittymässä)
   CLUB_NAME: 'Turun Atleettiklubi',
