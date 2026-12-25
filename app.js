@@ -73,6 +73,8 @@
     },
     calendarCursor: new Date(),
     coachSearch: '',
+    coachPrFilterByAthlete: {},
+    coachOpenPrDrawers: {},
     highlightedAthleteId: null,
     omaBuilderOpen: false,
     omaDraft: null,
@@ -3048,16 +3050,7 @@
             }).join('')
           : '<p class="muted small" style="margin-top:8px;">Ei vielä treenilokeja.</p>';
 
-        const prListHtml = athPrs.length
-          ? athPrs.slice(0, 8).map((r) => {
-              return (
-                '<div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;gap:8px;">' +
-                  '<div><strong>' + escapeHtml(formatLiftName(r.liike)) + '</strong> <span class="badge badge-blue">' + escapeHtml(r.toistot || '1RM') + '</span> <span class="muted small tabular">· ' + escapeHtml(formatDateFi(r.pvm)) + '</span></div>' +
-                  '<strong class="tabular">' + escapeHtml(String(r.tulos_kg)) + ' kg</strong>' +
-                '</div>'
-              );
-            }).join('')
-          : '<p class="muted small" style="margin-top:8px;">Ei vielä ennätyshistoriaa.</p>';
+        const prListHtml = renderCoachPrHistoryHtml(ath.athlete_id, athPrs);
 
         const workoutsListHtml = athWorkouts.length
           ? athWorkouts.slice(0, 6).map((w) => {
@@ -3139,8 +3132,8 @@
               logsListHtml +
             '</details>' +
 
-            '<details class="athlete-details-drawer">' +
-              '<summary>Ennätyshistoria (' + athPrs.length + ')</summary>' +
+            '<details class="athlete-details-drawer" data-coach-pr-drawer="' + safeId + '" ' + (state.coachOpenPrDrawers[ath.athlete_id] ? 'open' : '') + '>' +
+              '<summary>Ennätyshistoria & kehitys (' + athPrs.length + ')</summary>' +
               prListHtml +
             '</details>' +
 
@@ -3153,6 +3146,24 @@
     }
 
     container.innerHTML = html;
+
+    // Ennätyshistorian avoinnaolon muisti ja suodatinpillerit urheilijakohtaisesti
+    container.querySelectorAll('details[data-coach-pr-drawer]').forEach((drawer) => {
+      drawer.addEventListener('toggle', () => {
+        const athId = drawer.getAttribute('data-coach-pr-drawer');
+        state.coachOpenPrDrawers[athId] = drawer.open;
+      });
+    });
+
+    container.querySelectorAll('[data-coach-pr-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const athId = btn.getAttribute('data-coach-pr-athlete');
+        const filterVal = btn.getAttribute('data-coach-pr-filter');
+        state.coachPrFilterByAthlete[athId] = filterVal;
+        state.coachOpenPrDrawers[athId] = true;
+        renderCoachAthletesPanel();
+      });
+    });
 
     // Valmentajan profiilinmuokkauslomakkeet
     container.querySelectorAll('.coach-profile-form').forEach((form) => {
@@ -3209,6 +3220,164 @@
       }
       state.highlightedAthleteId = null;
     }
+  }
+
+  function renderCoachPrHistoryHtml(athleteId, prList) {
+    if (!prList || !prList.length) {
+      return '<p class="muted small" style="margin-top:8px;">Ei vielä ennätyshistoriaa.</p>';
+    }
+
+    const activeFilter = state.coachPrFilterByAthlete[athleteId] || 'all';
+    const safeAthId = escapeHtml(athleteId);
+
+    const countByLift = {};
+    let otherCount = 0;
+    prList.forEach((r) => {
+      if (MAX_LABELS[r.liike]) {
+        countByLift[r.liike] = (countByLift[r.liike] || 0) + 1;
+      } else {
+        otherCount++;
+      }
+    });
+
+    const filterOptions = [{ id: 'all', label: 'Kaikki (' + prList.length + ')' }];
+    Object.keys(MAX_LABELS).forEach((key) => {
+      if (countByLift[key]) {
+        const shortName = MAX_LABELS[key].replace(' (rinnalleveto)', '').replace(' (mave)', '');
+        filterOptions.push({ id: key, label: shortName + ' (' + countByLift[key] + ')' });
+      }
+    });
+    if (otherCount > 0) {
+      filterOptions.push({ id: 'other', label: 'Muut (' + otherCount + ')' });
+    }
+
+    const filtered = prList.filter((r) => {
+      if (activeFilter === 'all') return true;
+      if (activeFilter === 'other') return !MAX_LABELS[r.liike];
+      return r.liike === activeFilter;
+    });
+
+    // Laske kehitys (+kg) ja aikasarjat per liike + toistomaksimi
+    const ascAll = prList.slice().sort((a, b) => String(a.pvm || '').localeCompare(String(b.pvm || '')));
+    const prevByKey = {};
+    const deltaByPrId = {};
+    const seriesByKey = {};
+    ascAll.forEach((r) => {
+      const rep = String(r.toistot || '1RM').toUpperCase();
+      const k = r.liike + '|' + rep;
+      const val = Number(r.tulos_kg);
+      if (prevByKey[k] !== undefined && !isNaN(val)) {
+        const diff = Math.round((val - prevByKey[k]) * 10) / 10;
+        if (diff > 0) deltaByPrId[r.pr_id] = '+' + diff + ' kg';
+      }
+      if (!isNaN(val) && val > 0) {
+        prevByKey[k] = val;
+        if (!seriesByKey[k]) seriesByKey[k] = [];
+        seriesByKey[k].push(r);
+      }
+    });
+
+    let progressionHtml = '';
+    if (activeFilter !== 'all' && activeFilter !== 'other') {
+      const points1rm = filtered
+        .filter((r) => String(r.toistot || '1RM').toUpperCase() === '1RM' && Number(r.tulos_kg) > 0)
+        .slice()
+        .sort((a, b) => String(a.pvm || '').localeCompare(String(b.pvm || '')));
+      if (points1rm.length >= 2) {
+        progressionHtml = renderPrSparklineHtml(formatLiftName(activeFilter) + ' (1RM)', points1rm);
+      } else {
+        const byRep = {};
+        filtered.forEach((r) => {
+          const rep = String(r.toistot || '1RM').toUpperCase();
+          if (Number(r.tulos_kg) > 0) {
+            if (!byRep[rep]) byRep[rep] = [];
+            byRep[rep].push(r);
+          }
+        });
+        const multiRep = Object.keys(byRep).find((rep) => byRep[rep].length >= 2);
+        if (multiRep) {
+          const pts = byRep[multiRep].slice().sort((a, b) => String(a.pvm || '').localeCompare(String(b.pvm || '')));
+          progressionHtml = renderPrSparklineHtml(formatLiftName(activeFilter) + ' (' + multiRep + ')', pts);
+        }
+      }
+    } else if (activeFilter === 'all') {
+      const progressItems = [];
+      Object.keys(seriesByKey).forEach((k) => {
+        const pts = seriesByKey[k];
+        if (pts.length >= 2) {
+          const parts = k.split('|');
+          const liftKey = parts[0];
+          const rep = parts[1];
+          const first = Number(pts[0].tulos_kg);
+          const last = Number(pts[pts.length - 1].tulos_kg);
+          const diff = Math.round((last - first) * 10) / 10;
+          progressItems.push({ liftKey, rep, first, last, diff });
+        }
+      });
+
+      if (progressItems.length) {
+        progressionHtml =
+          '<div class="pr-chart-box" style="margin-top:8px;">' +
+            '<div class="pr-chart-head">' +
+              '<strong>Kehitys liikkeittäin (klikkaa nähdäksesi käyrän)</strong>' +
+            '</div>' +
+            '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">' +
+              progressItems.map((item) => {
+                const targetFilter = MAX_LABELS[item.liftKey] ? item.liftKey : 'other';
+                const diffStr = (item.diff >= 0 ? '+' : '') + item.diff + ' kg';
+                return (
+                  '<button type="button" class="pr-filter-pill" data-coach-pr-athlete="' + safeAthId + '" data-coach-pr-filter="' + escapeHtml(targetFilter) + '">' +
+                    escapeHtml(formatLiftName(item.liftKey)) + ' ' + escapeHtml(item.rep) + ': ' +
+                    item.first + ' → ' + item.last + ' kg (' + diffStr + ')' +
+                  '</button>'
+                );
+              }).join('') +
+            '</div>' +
+          '</div>';
+      }
+    }
+
+    const filterHtml =
+      '<div class="pr-filter-row" style="margin-top:10px;">' +
+      filterOptions
+        .map((opt) => {
+          const active = activeFilter === opt.id ? 'is-active' : '';
+          return (
+            '<button type="button" class="pr-filter-pill ' + active + '" data-coach-pr-athlete="' + safeAthId + '" data-coach-pr-filter="' + escapeHtml(opt.id) + '">' +
+              escapeHtml(opt.label) +
+            '</button>'
+          );
+        })
+        .join('') +
+      '</div>';
+
+    const rowsHtml = filtered.length
+      ? '<div class="pr-list">' +
+        filtered.map((r) => {
+          const delta = deltaByPrId[r.pr_id];
+          return (
+            '<div class="pr-row">' +
+              '<div class="pr-row-left">' +
+                '<div class="pr-row-title">' +
+                  '<strong>' + escapeHtml(formatLiftName(r.liike)) + '</strong>' +
+                  '<span class="badge badge-blue">' + escapeHtml(r.toistot || '1RM') + '</span>' +
+                '</div>' +
+                '<div class="muted small tabular">' +
+                  escapeHtml(formatDateFi(r.pvm)) +
+                  (r.huomio ? ' · ' + escapeHtml(r.huomio) : '') +
+                '</div>' +
+              '</div>' +
+              '<div class="pr-row-right tabular">' +
+                '<div class="pr-weight">' + escapeHtml(String(r.tulos_kg)) + ' kg</div>' +
+                (delta ? '<div class="pr-delta">' + escapeHtml(delta) + '</div>' : '') +
+              '</div>' +
+            '</div>'
+          );
+        }).join('') +
+        '</div>'
+      : '<p class="muted small" style="padding:10px 0;">Ei ennätyksiä tällä suodattimella.</p>';
+
+    return filterHtml + progressionHtml + rowsHtml;
   }
 
   /* ==========================================================================
