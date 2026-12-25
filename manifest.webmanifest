@@ -1,0 +1,18 @@
+{
+  "name": "TAK-treenari – Turun Atleettiklubi",
+  "short_name": "TAK-treenari",
+  "description": "Turun Atleettiklubin (perustettu 1953) painonnostoharjoittelun tuki- ja treenilokisovellus.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#F6F4EF",
+  "theme_color": "#112236",
+  "lang": "fi",
+  "icons": [
+    {
+      "src": "./assets/tak-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

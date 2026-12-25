@@ -1,0 +1,1761 @@
+/**
+ * TAK-treenari – Turun Atleettiklubi (Est. 1953)
+ * Staattinen GitHub Pages -sovellus (Vanilla JS)
+ * Kommunikoi Google Apps Script Web Appin (Code.gs) kanssa tai toimii demotilassa.
+ */
+(function () {
+  'use strict';
+
+  const CONFIG = window.TAK_CONFIG || {
+    API_URL: '',
+    CLUB_NAME: 'Turun Atleettiklubi',
+    CLUB_SHORT: 'TAK',
+    CLUB_FOUNDED: '1953',
+    CLUB_GYM: 'Telekatu 10, Turku',
+    ALLOW_DEMO_MODE: true,
+    ALERT_THRESHOLDS: { HIGH_MISSES: 2, HIGH_RPE: 9, LOW_READINESS: 2 }
+  };
+
+  const STORAGE_KEYS = {
+    CREDS: 'tak_treenari_creds_v1',
+    CUSTOM_API: 'tak_treenari_custom_api_v1',
+    BAR_WEIGHT: 'tak_treenari_bar_weight_v1',
+    SET_PROGRESS: 'tak_treenari_set_progress_v1',
+    DEMO_DB: 'tak_treenari_demo_db_v1'
+  };
+
+  const MAX_LABELS = {
+    tempaus_1rm: 'Tempaus',
+    kyykkytempaus_1rm: 'Kyykkytempaus',
+    tyonto_1rm: 'Työntö',
+    etukyykky_1rm: 'Etukyykky',
+    takakyykky_1rm: 'Takakyykky',
+    penkki_1rm: 'Penkki'
+  };
+
+  const READINESS_LABELS = {
+    1: 'Väsynyt',
+    2: 'Heikko',
+    3: 'OK',
+    4: 'Hyvä',
+    5: 'Huippu'
+  };
+
+  const state = {
+    creds: null, // { athlete_id, pin_koodi, remember }
+    user: null,
+    workouts: [],
+    logs: [],
+    coachData: null, // { group, athletes, workouts, logs }
+    activeTab: 'workouts',
+    selectedWorkoutId: null,
+    barWeight: Number(localStorage.getItem(STORAGE_KEYS.BAR_WEIGHT) || 20),
+    setProgress: loadJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, {}),
+    logDraft: {
+      suoritettu_pvm: todayIso(),
+      vireystila_1_5: 4,
+      rpe_1_10: 7,
+      pummit_kpl: 0,
+      onnistumiset_huomiot: '',
+      haasteet_kivut: ''
+    },
+    calendarCursor: new Date(),
+    coachSearch: '',
+    highlightedAthleteId: null,
+    isLoading: false
+  };
+
+  /* ==========================================================================
+   * 1. DEMOTILAN DATA (vastaa TAK_Valmennus_PoC Sheetsiä)
+   * ========================================================================== */
+
+  function createInitialDemoDb() {
+    return {
+      athletes: [
+        {
+          athlete_id: 'coach_mikko',
+          nimi: 'Mikko Valmentaja',
+          ryhma: 'Masters',
+          rooli: 'coach',
+          pin_koodi: '1953',
+          ikaluokka: 'M40',
+          tempaus_1rm: 95,
+          kyykkytempaus_1rm: 95,
+          tyonto_1rm: 120,
+          etukyykky_1rm: 135,
+          takakyykky_1rm: 160,
+          penkki_1rm: 105,
+          vahvuudet: 'Tekniikan tuntemus, vakaa vastaanotto',
+          heikkoudet: 'Oma treeniaika rajallinen',
+          vammat_rajoitteet: 'Ei rajoitteita',
+          palautumisprofiili: 'Normaali, 3 treeniä/vko'
+        },
+        {
+          athlete_id: 'ath_kaisa',
+          nimi: 'Kaisa Korhonen',
+          ryhma: 'Masters',
+          rooli: 'athlete',
+          pin_koodi: '1234',
+          ikaluokka: 'N40',
+          tempaus_1rm: 74,
+          kyykkytempaus_1rm: 72,
+          tyonto_1rm: 92,
+          etukyykky_1rm: 105,
+          takakyykky_1rm: 122,
+          penkki_1rm: 65,
+          vahvuudet: 'Vahva jalkavoima, hyvä liikkuvuus ala-asennossa',
+          heikkoudet: 'Tanko karkaa ajoittain edestä polven ohituksessa',
+          vammat_rajoitteet: 'Oikea ranne herkkä suurille etukyykkyvolyymeille',
+          palautumisprofiili: 'Hyvä uni, kuormittava päivätyö (3–4 treeniä/vko)'
+        },
+        {
+          athlete_id: 'ath_tero',
+          nimi: 'Tero Turunen',
+          ryhma: 'Masters',
+          rooli: 'athlete',
+          pin_koodi: '5678',
+          ikaluokka: 'M45',
+          tempaus_1rm: 86,
+          kyykkytempaus_1rm: 82,
+          tyonto_1rm: 108,
+          etukyykky_1rm: 125,
+          takakyykky_1rm: 148,
+          penkki_1rm: 95,
+          vahvuudet: 'Räjähtävä lähtö maasta, vahva työntöveto',
+          heikkoudet: 'Rintarangan liikkuvuus vastaanotossa',
+          vammat_rajoitteet: 'Vasen polvi oireilee kylmänä, vaatii huolellisen lämmittelyn',
+          palautumisprofiili: 'Tarvitsee kevyen viikon 4 vkon välein, 3 treeniä/vko'
+        }
+      ],
+      workouts: [
+        {
+          workout_id: 'WKT-027-KAISA',
+          program_id: 'PRG-027',
+          athlete_id: 'ath_kaisa',
+          suunniteltu_pvm: '2026-12-28',
+          tila: 'Julkaistu',
+          ai_muutokset: 'Kyykkytempauksen prosentit laskettu 72 kg:n mukaan. Tekniikkavihje polven ohitukseen lisätty. Etukyykky pidetty 3 työsarjassa oikean ranteen kuormituksen hallitsemiseksi.',
+          treeni: {
+            title: 'Harjoitus 27',
+            exercises: [
+              {
+                order: 1,
+                name: 'Tempaus kyykkyyn riipusta PA',
+                ref_max: 'kyykkytempaus_1rm',
+                coach_note: 'Prosentit kyykkytempauksesta.',
+                ai_note: 'Pidä tanko lähellä polven ohituksessa.',
+                sets: [
+                  { reps: '3', pct: '72%', weight_kg: '52' },
+                  { reps: '2', pct: '78%', weight_kg: '56' }
+                ]
+              },
+              {
+                order: 2,
+                name: 'Rinnalleveto + ylöstyöntö',
+                ref_max: 'tyonto_1rm',
+                coach_note: 'Terävä kakkosveto ja vakaa saksiasento.',
+                ai_note: 'Pieni volyyminkevennys edellisen kovan viikon jälkeen.',
+                sets: [
+                  { reps: '2+1', pct: '75%', weight_kg: '69' },
+                  { reps: '2+1', pct: '80%', weight_kg: '74' },
+                  { reps: '1+1', pct: '84%', weight_kg: '77' }
+                ]
+              },
+              {
+                order: 3,
+                name: 'Etukyykky',
+                ref_max: 'etukyykky_1rm',
+                coach_note: 'Rauhallinen lasku, napakka nousu.',
+                ai_note: 'Rajoitettu 3 työsarjaan oikean ranteen suojaamiseksi.',
+                sets: [
+                  { reps: '4', pct: '74%', weight_kg: '78' },
+                  { reps: '4', pct: '78%', weight_kg: '82' },
+                  { reps: '3', pct: '82%', weight_kg: '86' }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          workout_id: 'WKT-027-TERO',
+          program_id: 'PRG-027',
+          athlete_id: 'ath_tero',
+          suunniteltu_pvm: '2026-12-28',
+          tila: 'Julkaistu',
+          ai_muutokset: 'Lämmittelysarjoihin korostettu polven herättely. Kyykkytempauksen kilot laskettu 82 kg:n maksimista. Ylöstyönnön huippusarja pidetty maltillisena (82%) edellisen treenin pummien jälkeen.',
+          treeni: {
+            title: 'Harjoitus 27',
+            exercises: [
+              {
+                order: 1,
+                name: 'Tempaus kyykkyyn riipusta PA',
+                ref_max: 'kyykkytempaus_1rm',
+                coach_note: 'Prosentit kyykkytempauksesta.',
+                ai_note: 'Tee 2 ylimääräistä kevyttä lämmittelysarjaa vasemman polven lämmittämiseksi.',
+                sets: [
+                  { reps: '3', pct: '72%', weight_kg: '59' },
+                  { reps: '2', pct: '78%', weight_kg: '64' }
+                ]
+              },
+              {
+                order: 2,
+                name: 'Rinnalleveto + ylöstyöntö',
+                ref_max: 'tyonto_1rm',
+                coach_note: 'Terävä kakkosveto ja vakaa saksiasento.',
+                ai_note: 'Kärkisarja laskettu 84% -> 82% rintarangan hallinnan varmistamiseksi.',
+                sets: [
+                  { reps: '2+1', pct: '75%', weight_kg: '81' },
+                  { reps: '2+1', pct: '80%', weight_kg: '86' },
+                  { reps: '1+1', pct: '82%', weight_kg: '89' }
+                ]
+              },
+              {
+                order: 3,
+                name: 'Etukyykky',
+                ref_max: 'etukyykky_1rm',
+                coach_note: 'Rauhallinen lasku, napakka nousu.',
+                ai_note: 'Keskity kyynärpäiden korkeuteen rintarangan avaamiseksi.',
+                sets: [
+                  { reps: '4', pct: '74%', weight_kg: '93' },
+                  { reps: '4', pct: '78%', weight_kg: '98' },
+                  { reps: '3', pct: '82%', weight_kg: '103' }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      logs: [
+        {
+          log_id: 'LOG-20261221-KAISA',
+          workout_id: 'WKT-026-KAISA',
+          athlete_id: 'ath_kaisa',
+          suunniteltu_pvm: '2026-12-21',
+          suoritettu_pvm: '2026-12-21',
+          vireystila_1_5: 4,
+          rpe_1_10: 7,
+          pummit_kpl: 0,
+          onnistumiset_huomiot: 'Tempaus tuntui terävältä ja kaikki sarjat tulivat puhtaasti ylös.',
+          haasteet_kivut: '',
+          toteutunut: {
+            title: 'Harjoitus 26',
+            completed_sets: 8,
+            total_sets: 8,
+            exercises: [
+              { order: 1, name: 'Tempaus maasta', sets: [{ reps: '2', weight_kg: '54', done: true }, { reps: '2', weight_kg: '58', done: true }] },
+              { order: 2, name: 'Takakyykky', sets: [{ reps: '5', weight_kg: '95', done: true }, { reps: '5', weight_kg: '100', done: true }] }
+            ]
+          }
+        },
+        {
+          log_id: 'LOG-20261223-TERO',
+          workout_id: 'WKT-026-TERO',
+          athlete_id: 'ath_tero',
+          suunniteltu_pvm: '2026-12-23',
+          suoritettu_pvm: '2026-12-23',
+          vireystila_1_5: 3,
+          rpe_1_10: 9,
+          pummit_kpl: 3,
+          onnistumiset_huomiot: 'Rinnallevedot tulivat vahvasti ylös.',
+          haasteet_kivut: 'Vasen polvi kiristi alussa ja ylöstyönnössä 3 pummia eteenpäin väsyneenä.',
+          toteutunut: {
+            title: 'Harjoitus 26',
+            completed_sets: 6,
+            total_sets: 8,
+            exercises: [
+              { order: 1, name: 'Rinnalleveto + ylöstyöntö', sets: [{ reps: '2+1', weight_kg: '84', done: true }, { reps: '1+1', weight_kg: '92', done: false }] },
+              { order: 2, name: 'Takakyykky', sets: [{ reps: '4', weight_kg: '118', done: true }] }
+            ]
+          }
+        }
+      ]
+    };
+  }
+
+  function getDemoDb() {
+    const existing = loadJsonStorage(localStorage, STORAGE_KEYS.DEMO_DB, null);
+    if (existing && Array.isArray(existing.athletes)) {
+      return existing;
+    }
+    const fresh = createInitialDemoDb();
+    saveJsonStorage(localStorage, STORAGE_KEYS.DEMO_DB, fresh);
+    return fresh;
+  }
+
+  function saveDemoDb(db) {
+    saveJsonStorage(localStorage, STORAGE_KEYS.DEMO_DB, db);
+  }
+
+  /* ==========================================================================
+   * 2. API-YHTEYS (GOOGLE APPS SCRIPT + DEMOTILA)
+   * ========================================================================== */
+
+  function getEffectiveApiUrl() {
+    const custom = (localStorage.getItem(STORAGE_KEYS.CUSTOM_API) || '').trim();
+    if (custom) return custom;
+    return String(CONFIG.API_URL || '').trim();
+  }
+
+  function isDemoMode() {
+    return !getEffectiveApiUrl();
+  }
+
+  async function apiCall(action, payload) {
+    const apiUrl = getEffectiveApiUrl();
+    const requestBody = Object.assign(
+      {
+        action: action,
+        athlete_id: state.creds ? state.creds.athlete_id : (payload && payload.athlete_id) || '',
+        pin_koodi: state.creds ? state.creds.pin_koodi : (payload && payload.pin_koodi) || ''
+      },
+      payload || {}
+    );
+
+    if (!apiUrl) {
+      if (!CONFIG.ALLOW_DEMO_MODE) {
+        throw new Error('Apps Script Web App URL puuttuu config.js-tiedostosta.');
+      }
+      return handleDemoApi(requestBody);
+    }
+
+    // Käytetään text/plain-tyyppiä, jotta selain ei tee CORS OPTIONS preflight -pyyntöä Apps Scriptiin.
+    const response = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8'
+      },
+      body: JSON.stringify(requestBody)
+    });
+
+    if (!response.ok) {
+      throw new Error('Palvelinvirhe (' + response.status + '). Tarkista Apps Script Web App -julkaisu.');
+    }
+
+    const data = await response.json();
+    if (!data || data.ok === false) {
+      throw new Error((data && data.error) || 'Tuntematon virhe rajapinnassa.');
+    }
+    return data;
+  }
+
+  async function handleDemoApi(req) {
+    const db = getDemoDb();
+    const idLower = String(req.athlete_id || '').trim().toLowerCase();
+    const pin = String(req.pin_koodi || '').trim();
+
+    const user = db.athletes.find(
+      (a) => a.athlete_id.toLowerCase() === idLower && String(a.pin_koodi) === pin
+    );
+    if (!user) {
+      throw new Error('Virheellinen tunnus tai PIN-koodi.');
+    }
+
+    const stripPin = (a) => {
+      const copy = Object.assign({}, a);
+      delete copy.pin_koodi;
+      return copy;
+    };
+
+    if (req.action === 'login' || req.action === 'getAthleteDashboard') {
+      const workouts = db.workouts
+        .filter((w) => w.athlete_id === user.athlete_id && w.tila === 'Julkaistu')
+        .sort((a, b) => String(a.suunniteltu_pvm).localeCompare(String(b.suunniteltu_pvm)));
+      const logs = db.logs
+        .filter((l) => l.athlete_id === user.athlete_id)
+        .sort((a, b) => String(b.suoritettu_pvm).localeCompare(String(a.suoritettu_pvm)));
+      return { ok: true, user: stripPin(user), workouts: workouts, logs: logs };
+    }
+
+    if (req.action === 'saveWorkoutLog') {
+      const newLog = {
+        log_id: 'LOG-' + Date.now() + '-' + user.athlete_id.toUpperCase(),
+        workout_id: req.workout_id || '',
+        athlete_id: user.athlete_id,
+        suunniteltu_pvm: req.suunniteltu_pvm || '',
+        suoritettu_pvm: req.suoritettu_pvm || todayIso(),
+        vireystila_1_5: Number(req.vireystila_1_5),
+        rpe_1_10: Number(req.rpe_1_10),
+        pummit_kpl: Number(req.pummit_kpl || 0),
+        onnistumiset_huomiot: String(req.onnistumiset_huomiot || '').trim(),
+        haasteet_kivut: String(req.haasteet_kivut || '').trim(),
+        toteutunut: typeof req.toteutunut_json === 'string'
+          ? JSON.parse(req.toteutunut_json)
+          : (req.toteutunut_json || null)
+      };
+      db.logs.unshift(newLog);
+      saveDemoDb(db);
+      return { ok: true, log_id: newLog.log_id, log: newLog };
+    }
+
+    if (req.action === 'updateMaxes') {
+      const updates = req.maxes || {};
+      Object.keys(MAX_LABELS).forEach((field) => {
+        if (Object.prototype.hasOwnProperty.call(updates, field)) {
+          user[field] = updates[field] === '' ? '' : Number(updates[field]);
+        }
+      });
+      saveDemoDb(db);
+      return { ok: true, user: stripPin(user) };
+    }
+
+    if (req.action === 'getCoachDashboard') {
+      if (user.rooli !== 'coach') {
+        throw new Error('Valmentajanäkymä edellyttää coach-roolia.');
+      }
+      const allowedGroups = user.ryhma.split(',').map((g) => g.trim().toLowerCase());
+      const isAll = allowedGroups.includes('*') || allowedGroups.includes('kaikki');
+
+      const athletes = db.athletes
+        .filter((a) => a.rooli === 'athlete' && (isAll || allowedGroups.includes(a.ryhma.toLowerCase())))
+        .map(stripPin);
+      const ids = new Set(athletes.map((a) => a.athlete_id));
+      const workouts = db.workouts.filter((w) => ids.has(w.athlete_id));
+      const logs = db.logs
+        .filter((l) => ids.has(l.athlete_id))
+        .sort((a, b) => String(b.suoritettu_pvm).localeCompare(String(a.suoritettu_pvm)));
+
+      return {
+        ok: true,
+        coach: stripPin(user),
+        group: user.ryhma,
+        athletes: athletes,
+        workouts: workouts,
+        logs: logs
+      };
+    }
+
+    throw new Error('Tuntematon toiminto: ' + req.action);
+  }
+
+  /* ==========================================================================
+   * 3. ALUSTUS JA KIRJAUTUMINEN
+   * ========================================================================== */
+
+  function init() {
+    bindStaticEvents();
+    updateApiStatusBanner();
+
+    const saved = loadSavedCreds();
+    if (saved && saved.athlete_id && saved.pin_koodi) {
+      state.creds = saved;
+      performLogin(saved.athlete_id, saved.pin_koodi, saved.remember, true);
+    } else {
+      showLoginView();
+    }
+  }
+
+  function bindStaticEvents() {
+    const loginForm = document.getElementById('login-form');
+    loginForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      const athleteId = document.getElementById('login-athlete-id').value.trim();
+      const pinCode = document.getElementById('login-pin').value.trim();
+      const remember = document.getElementById('login-remember').checked;
+
+      if (!athleteId || !pinCode) {
+        showLoginError('Syötä sekä tunnus että PIN-koodi.');
+        return;
+      }
+      performLogin(athleteId, pinCode, remember, false);
+    });
+
+    // Pikakirjautuminen demotilassa
+    document.querySelectorAll('.demo-chip').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        const id = btn.getAttribute('data-demo-id');
+        const pin = btn.getAttribute('data-demo-pin');
+        document.getElementById('login-athlete-id').value = id;
+        document.getElementById('login-pin').value = pin;
+        performLogin(id, pin, document.getElementById('login-remember').checked, false);
+      });
+    });
+
+    // Yhteysasetukset
+    const customInput = document.getElementById('custom-api-url');
+    customInput.value = localStorage.getItem(STORAGE_KEYS.CUSTOM_API) || CONFIG.API_URL || '';
+
+    document.getElementById('save-api-url-btn').addEventListener('click', function () {
+      const url = customInput.value.trim();
+      if (url && !/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/.test(url)) {
+        showToast('Osoitteen tulee olla muodossa https://script.google.com/macros/s/.../exec', 'error');
+        return;
+      }
+      if (url) {
+        localStorage.setItem(STORAGE_KEYS.CUSTOM_API, url);
+        showToast('Apps Script -osoite tallennettu selaimeen.', 'success');
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.CUSTOM_API);
+        showToast('Palautettu oletusasetukseen.', 'success');
+      }
+      updateApiStatusBanner();
+    });
+
+    document.getElementById('clear-api-url-btn').addEventListener('click', function () {
+      localStorage.removeItem(STORAGE_KEYS.CUSTOM_API);
+      customInput.value = CONFIG.API_URL || '';
+      updateApiStatusBanner();
+      showToast('Palautettu config.js-oletusasetukseen.', 'success');
+    });
+
+    // Yläpalkin toiminnot
+    document.getElementById('refresh-btn').addEventListener('click', refreshDashboard);
+    document.getElementById('logout-btn').addEventListener('click', logout);
+  }
+
+  function updateApiStatusBanner() {
+    const banner = document.getElementById('api-status-banner');
+    const demoBox = document.getElementById('demo-quick-login');
+    const modePill = document.getElementById('mode-pill');
+    const apiUrl = getEffectiveApiUrl();
+
+    if (apiUrl) {
+      banner.className = 'status-banner is-live';
+      banner.innerHTML = '<strong>Yhteys aktiivinen:</strong> Tiedot synkronoituvat suoraan TAK Google Sheets -tietokantaan.';
+      demoBox.classList.add('hidden');
+      modePill.classList.add('hidden');
+    } else {
+      banner.className = 'status-banner is-demo';
+      banner.innerHTML = '<strong>Paikallinen demotila:</strong> <code>API_URL</code> ei ole vielä asetettu (<code>config.js</code>). Voit kokeilla sovellusta heti alla olevilla PoC-testitunnuksilla.';
+      demoBox.classList.remove('hidden');
+      modePill.classList.remove('hidden');
+    }
+  }
+
+  function showLoginError(msg) {
+    const el = document.getElementById('login-error');
+    if (!msg) {
+      el.classList.add('hidden');
+      el.textContent = '';
+    } else {
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+  }
+
+  function showLoginView() {
+    document.getElementById('login-view').classList.remove('hidden');
+    document.getElementById('app-shell').classList.add('hidden');
+    updateApiStatusBanner();
+  }
+
+  function showAppShell() {
+    document.getElementById('login-view').classList.add('hidden');
+    document.getElementById('app-shell').classList.remove('hidden');
+    updateApiStatusBanner();
+  }
+
+  async function performLogin(athleteId, pinCode, remember, isAuto) {
+    const submitBtn = document.getElementById('login-submit-btn');
+    showLoginError('');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Kirjaudutaan…';
+
+    state.creds = { athlete_id: athleteId, pin_koodi: pinCode, remember: Boolean(remember) };
+
+    try {
+      const athleteRes = await apiCall('login');
+      state.user = athleteRes.user;
+      state.workouts = athleteRes.workouts || [];
+      state.logs = athleteRes.logs || [];
+
+      if (state.user.rooli === 'coach') {
+        const coachRes = await apiCall('getCoachDashboard');
+        state.coachData = coachRes;
+        state.activeTab = 'coach-overview';
+      } else {
+        state.coachData = null;
+        state.activeTab = 'workouts';
+      }
+
+      // Valitaan ensimmäinen julkaistu treeni oletukseksi
+      state.selectedWorkoutId = state.workouts.length ? state.workouts[0].workout_id : null;
+
+      saveCreds(state.creds);
+      showAppShell();
+      renderApp();
+
+      if (!isAuto) {
+        showToast('Tervetuloa, ' + state.user.nimi + '!', 'success');
+      }
+    } catch (err) {
+      state.creds = null;
+      if (isAuto) {
+        clearSavedCreds();
+        showLoginView();
+      } else {
+        showLoginError(err.message || 'Kirjautuminen epäonnistui.');
+      }
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Kirjaudu sisään';
+    }
+  }
+
+  async function refreshDashboard() {
+    if (!state.creds || state.isLoading) return;
+    const btn = document.getElementById('refresh-btn');
+    state.isLoading = true;
+    btn.classList.add('is-spinning');
+
+    try {
+      const athleteRes = await apiCall('getAthleteDashboard');
+      state.user = athleteRes.user;
+      state.workouts = athleteRes.workouts || [];
+      state.logs = athleteRes.logs || [];
+
+      if (state.user.rooli === 'coach') {
+        state.coachData = await apiCall('getCoachDashboard');
+      }
+
+      if (
+        !state.selectedWorkoutId ||
+        !state.workouts.some((w) => w.workout_id === state.selectedWorkoutId)
+      ) {
+        state.selectedWorkoutId = state.workouts.length ? state.workouts[0].workout_id : null;
+      }
+
+      renderApp();
+      showToast('Tiedot päivitetty.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Päivitys epäonnistui.', 'error');
+    } finally {
+      state.isLoading = false;
+      btn.classList.remove('is-spinning');
+    }
+  }
+
+  function logout() {
+    clearSavedCreds();
+    state.creds = null;
+    state.user = null;
+    state.workouts = [];
+    state.logs = [];
+    state.coachData = null;
+    document.getElementById('login-pin').value = '';
+    showLoginView();
+    showToast('Olet kirjautunut ulos.');
+  }
+
+  /* ==========================================================================
+   * 4. NAVIGAATIO JA PÄÄRENDERÖINTI
+   * ========================================================================== */
+
+  function getTabsForCurrentUser() {
+    if (state.user && state.user.rooli === 'coach') {
+      return [
+        { id: 'coach-overview', label: 'Tilannekuva', icon: iconPulse() },
+        { id: 'coach-athletes', label: 'Urheilijat', icon: iconUsers() },
+        { id: 'workouts', label: 'Oma treeni', icon: iconBarbell() },
+        { id: 'profile', label: 'Profiili', icon: iconUser() }
+      ];
+    }
+    return [
+      { id: 'workouts', label: 'Treenit', icon: iconBarbell() },
+      { id: 'history', label: 'Historia', icon: iconCalendar() },
+      { id: 'profile', label: 'Profiili', icon: iconUser() }
+    ];
+  }
+
+  function renderApp() {
+    if (!state.user) return;
+
+    const roleLabel = state.user.rooli === 'coach' ? 'Valmentaja' : 'Urheilija';
+    document.getElementById('topbar-user-meta').textContent =
+      state.user.nimi + ' · ' + state.user.ryhma + ' (' + roleLabel + ')';
+
+    renderNavigation();
+    renderActivePanel();
+  }
+
+  function renderNavigation() {
+    const tabs = getTabsForCurrentUser();
+    const desktopNav = document.getElementById('desktop-nav');
+    const mobileNav = document.getElementById('mobile-nav');
+
+    desktopNav.innerHTML = tabs
+      .map((t) => {
+        const cls = t.id === state.activeTab ? 'desktop-nav-btn is-active' : 'desktop-nav-btn';
+        return '<button type="button" class="' + cls + '" data-tab="' + t.id + '">' + t.icon + '<span>' + escapeHtml(t.label) + '</span></button>';
+      })
+      .join('');
+
+    mobileNav.innerHTML = tabs
+      .map((t) => {
+        const cls = t.id === state.activeTab ? 'mobile-nav-btn is-active' : 'mobile-nav-btn';
+        return '<button type="button" class="' + cls + '" data-tab="' + t.id + '">' + t.icon + '<span>' + escapeHtml(t.label) + '</span></button>';
+      })
+      .join('');
+
+    document.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        state.activeTab = btn.getAttribute('data-tab');
+        renderNavigation();
+        renderActivePanel();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+  }
+
+  function renderActivePanel() {
+    const panels = ['workouts', 'history', 'profile', 'coach-overview', 'coach-athletes'];
+    panels.forEach((id) => {
+      const el = document.getElementById('panel-' + id);
+      if (id === state.activeTab) {
+        el.classList.remove('hidden');
+      } else {
+        el.classList.add('hidden');
+      }
+    });
+
+    if (state.activeTab === 'workouts') renderWorkoutsPanel();
+    if (state.activeTab === 'history') renderHistoryPanel();
+    if (state.activeTab === 'profile') renderProfilePanel();
+    if (state.activeTab === 'coach-overview') renderCoachOverviewPanel();
+    if (state.activeTab === 'coach-athletes') renderCoachAthletesPanel();
+  }
+
+  /* ==========================================================================
+   * 5. URHEILIJA: AKTIIVISET TREENIT & KIRJAUSLOMAKE
+   * ========================================================================== */
+
+  function renderWorkoutsPanel() {
+    const container = document.getElementById('panel-workouts');
+
+    if (!state.workouts.length) {
+      container.innerHTML =
+        '<div class="card empty-state">' +
+          '<h3>Ei julkaistuja treenejä juuri nyt</h3>' +
+          '<p>Kun valmentaja julkaisee sinulle uuden yksilöidyn harjoituksen (tila = <strong>Julkaistu</strong>), se ilmestyy tänne automaattisesti.</p>' +
+        '</div>';
+      return;
+    }
+
+    const activeWorkout =
+      state.workouts.find((w) => w.workout_id === state.selectedWorkoutId) || state.workouts[0];
+    state.selectedWorkoutId = activeWorkout.workout_id;
+
+    const workoutData = activeWorkout.treeni || safeParseJson(activeWorkout.treeni_json) || {
+      title: activeWorkout.workout_id,
+      exercises: []
+    };
+    const exercises = Array.isArray(workoutData.exercises) ? workoutData.exercises : [];
+    const progressMap = state.setProgress[activeWorkout.workout_id] || {};
+
+    let totalSets = 0;
+    let doneSets = 0;
+    exercises.forEach((ex, exIdx) => {
+      (ex.sets || []).forEach((_, sIdx) => {
+        totalSets++;
+        if (progressMap[exIdx + ':' + sIdx]) doneSets++;
+      });
+    });
+    const pctDone = totalSets > 0 ? Math.round((doneSets / totalSets) * 100) : 0;
+
+    let html = '';
+
+    // Valitsin jos useampia julkaistuja treenejä
+    if (state.workouts.length > 1) {
+      html += '<div class="workout-tabs">';
+      state.workouts.forEach((w) => {
+        const t = w.treeni || safeParseJson(w.treeni_json) || {};
+        const isActive = w.workout_id === activeWorkout.workout_id;
+        html +=
+          '<button type="button" class="workout-tab-pill ' + (isActive ? 'is-active' : '') + '" data-select-workout="' + escapeHtml(w.workout_id) + '">' +
+            escapeHtml(t.title || w.workout_id) + ' · ' + escapeHtml(formatDateFi(w.suunniteltu_pvm)) +
+          '</button>';
+      });
+      html += '</div>';
+    }
+
+    // Hero-kortti
+    html +=
+      '<article class="workout-hero">' +
+        '<div class="workout-hero-top">' +
+          '<h2>' + escapeHtml(workoutData.title || activeWorkout.workout_id) + '</h2>' +
+          '<span class="badge badge-green">' + escapeHtml(activeWorkout.tila || 'Julkaistu') + '</span>' +
+        '</div>' +
+        '<div class="workout-hero-meta tabular">' +
+          '<span>Suunniteltu: <strong>' + escapeHtml(formatDateFi(activeWorkout.suunniteltu_pvm)) + '</strong></span>' +
+          '<span>Tunnus: ' + escapeHtml(activeWorkout.workout_id) + '</span>' +
+          '<span>Liikkeitä: ' + exercises.length + '</span>' +
+        '</div>' +
+        '<div class="progress-wrap">' +
+          '<div class="progress-labels tabular">' +
+            '<span>Sarjojen edistyminen</span>' +
+            '<span>' + doneSets + ' / ' + totalSets + ' sarjaa (' + pctDone + '%)</span>' +
+          '</div>' +
+          '<div class="progress-track"><div class="progress-fill" style="width:' + pctDone + '%"></div></div>' +
+        '</div>' +
+      '</article>';
+
+    // Korostettu AI-muutokset -yhteenveto
+    if (activeWorkout.ai_muutokset) {
+      html +=
+        '<div class="ai-summary-card">' +
+          '<div class="ai-summary-head">' +
+            iconSpark() +
+            '<span>AI-yksilöinti tähän harjoitukseen</span>' +
+          '</div>' +
+          '<p>' + escapeHtml(activeWorkout.ai_muutokset) + '</p>' +
+        '</div>';
+    }
+
+    // Tangon painon valinta levypainovihjeelle
+    html +=
+      '<div class="bar-toggle-row">' +
+        '<span>Levypainovihje:</span>' +
+        '<button type="button" class="bar-pill ' + (state.barWeight === 20 ? 'is-active' : '') + '" data-bar-weight="20">20 kg tanko</button>' +
+        '<button type="button" class="bar-pill ' + (state.barWeight === 15 ? 'is-active' : '') + '" data-bar-weight="15">15 kg tanko</button>' +
+      '</div>';
+
+    // Liikekortit
+    exercises.forEach((ex, exIdx) => {
+      const refLabel = ex.ref_max && MAX_LABELS[ex.ref_max] ? MAX_LABELS[ex.ref_max] : (ex.ref_max || '');
+      const refMaxVal = ex.ref_max && state.user[ex.ref_max] ? state.user[ex.ref_max] + ' kg' : '';
+
+      html +=
+        '<section class="exercise-card">' +
+          '<div class="exercise-header">' +
+            '<div class="exercise-title-group">' +
+              '<span class="exercise-order">' + escapeHtml(String(ex.order || exIdx + 1)) + '</span>' +
+              '<div>' +
+                '<h3 class="exercise-name">' + escapeHtml(ex.name || 'Liike') + '</h3>' +
+                (refLabel
+                  ? '<p class="exercise-ref tabular">Viitemaksimi: ' + escapeHtml(refLabel) + (refMaxVal ? ' (' + escapeHtml(refMaxVal) + ')' : '') + '</p>'
+                  : '') +
+              '</div>' +
+            '</div>' +
+          '</div>';
+
+      if (ex.coach_note || ex.ai_note) {
+        html += '<div class="note-stack">';
+        if (ex.coach_note) {
+          html +=
+            '<div class="coach-note-box">' +
+              '<span class="note-label">Valmentaja</span>' +
+              escapeHtml(ex.coach_note) +
+            '</div>';
+        }
+        if (ex.ai_note) {
+          html +=
+            '<div class="ai-note-box">' +
+              '<span class="note-label">AI-huomio</span>' +
+              escapeHtml(ex.ai_note) +
+            '</div>';
+        }
+        html += '</div>';
+      }
+
+      html += '<div class="set-list">';
+      (ex.sets || []).forEach((s, sIdx) => {
+        const key = exIdx + ':' + sIdx;
+        const isDone = Boolean(progressMap[key]);
+        const plateText = formatPlateHint(Number(s.weight_kg), state.barWeight);
+
+        html +=
+          '<button type="button" class="set-row ' + (isDone ? 'is-done' : '') + '" data-toggle-set="' + key + '" aria-pressed="' + (isDone ? 'true' : 'false') + '">' +
+            '<div class="set-left">' +
+              '<span class="set-check" aria-hidden="true">' + iconCheck() + '</span>' +
+              '<div>' +
+                '<div class="set-reps tabular">Sarja ' + (sIdx + 1) + ' · <strong>' + escapeHtml(String(s.reps || '')) + ' toistoa</strong></div>' +
+                '<div class="set-pct tabular">' + escapeHtml(String(s.pct || '')) + '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="set-weight-wrap">' +
+              '<div class="set-weight tabular">' + escapeHtml(String(s.weight_kg || '–')) + ' kg</div>' +
+              (plateText ? '<div class="set-plates tabular">' + escapeHtml(plateText) + '</div>' : '') +
+            '</div>' +
+          '</button>';
+      });
+      html += '</div></section>';
+    });
+
+    // Treenin kirjauslomake
+    html += renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets);
+
+    container.innerHTML = html;
+    bindWorkoutEvents(activeWorkout, workoutData);
+  }
+
+  function renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets) {
+    const d = state.logDraft;
+
+    let readinessBtns = '';
+    for (let i = 1; i <= 5; i++) {
+      const sel = Number(d.vireystila_1_5) === i ? 'is-selected' : '';
+      readinessBtns +=
+        '<button type="button" class="scale-btn ' + sel + '" data-readiness="' + i + '">' +
+          '<span>' + i + '</span><small>' + READINESS_LABELS[i] + '</small>' +
+        '</button>';
+    }
+
+    let rpeBtns = '';
+    for (let r = 1; r <= 10; r++) {
+      const sel = Number(d.rpe_1_10) === r ? 'is-selected' : '';
+      const hi = r >= 9 ? 'is-high-rpe' : '';
+      rpeBtns +=
+        '<button type="button" class="scale-btn ' + sel + ' ' + hi + '" data-rpe="' + r + '">' + r + '</button>';
+    }
+
+    return (
+      '<section class="card log-form-card" id="workout-log-section">' +
+        '<h3>Kirjaa treeni valmiiksi</h3>' +
+        '<p class="muted small" style="margin-bottom:14px;">' +
+          'Kuittaat samalla tehdyt sarjat (<strong>' + doneSets + '/' + totalSets + '</strong>) sekä tuntemukset suoraan Google Sheets -treenilokiin.' +
+        '</p>' +
+        '<form id="workout-log-form">' +
+          '<div class="field">' +
+            '<label for="log-completed-date">Suorituspäivä</label>' +
+            '<input id="log-completed-date" type="date" value="' + escapeHtml(d.suoritettu_pvm) + '" required>' +
+          '</div>' +
+
+          '<div class="field">' +
+            '<label>Vireystila ennen treeniä (1–5)</label>' +
+            '<div class="scale-group scale-5">' + readinessBtns + '</div>' +
+          '</div>' +
+
+          '<div class="field">' +
+            '<label>Koettu rasitus / RPE (1–10)</label>' +
+            '<div class="scale-group scale-10">' + rpeBtns + '</div>' +
+          '</div>' +
+
+          '<div class="field">' +
+            '<label>Pummien määrä (kpl)</label>' +
+            '<div class="stepper-row">' +
+              '<button type="button" class="stepper-btn" id="misses-dec" aria-label="Vähennä pummeja">−</button>' +
+              '<span class="stepper-val tabular" id="misses-val">' + escapeHtml(String(d.pummit_kpl)) + '</span>' +
+              '<button type="button" class="stepper-btn" id="misses-inc" aria-label="Lisää pummeja">+</button>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="field">' +
+            '<label for="log-successes">Onnistumiset ja huomiot</label>' +
+            '<textarea id="log-successes" placeholder="Mikä kulki hyvin? Tekniikkahuomiot, terävyys, ennätykset…">' + escapeHtml(d.onnistumiset_huomiot) + '</textarea>' +
+          '</div>' +
+
+          '<div class="field">' +
+            '<label for="log-challenges">Haasteet ja kivut <span class="muted">(näkyy korostetusti valmentajalle)</span></label>' +
+            '<textarea id="log-challenges" placeholder="Esim. ranne aristi etukyykyssä, väsymys, syy pummeihin…">' + escapeHtml(d.haasteet_kivut) + '</textarea>' +
+          '</div>' +
+
+          '<button id="save-log-btn" type="submit" class="btn btn-accent btn-block">' +
+            'Tallenna treeniloki (' + escapeHtml(workoutData.title || activeWorkout.workout_id) + ')' +
+          '</button>' +
+        '</form>' +
+      '</section>'
+    );
+  }
+
+  function bindWorkoutEvents(activeWorkout, workoutData) {
+    document.querySelectorAll('[data-select-workout]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        state.selectedWorkoutId = btn.getAttribute('data-select-workout');
+        renderWorkoutsPanel();
+      });
+    });
+
+    document.querySelectorAll('[data-bar-weight]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        state.barWeight = Number(btn.getAttribute('data-bar-weight'));
+        localStorage.setItem(STORAGE_KEYS.BAR_WEIGHT, String(state.barWeight));
+        renderWorkoutsPanel();
+      });
+    });
+
+    document.querySelectorAll('[data-toggle-set]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        const key = btn.getAttribute('data-toggle-set');
+        const map = state.setProgress[activeWorkout.workout_id] || {};
+        map[key] = !map[key];
+        state.setProgress[activeWorkout.workout_id] = map;
+        saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+        renderWorkoutsPanel();
+      });
+    });
+
+    // Kirjauslomakkeen vuorovaikutus
+    const dateInput = document.getElementById('log-completed-date');
+    if (dateInput) {
+      dateInput.addEventListener('change', () => { state.logDraft.suoritettu_pvm = dateInput.value; });
+    }
+
+    document.querySelectorAll('[data-readiness]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.logDraft.vireystila_1_5 = Number(btn.getAttribute('data-readiness'));
+        document.querySelectorAll('[data-readiness]').forEach((b) => b.classList.remove('is-selected'));
+        btn.classList.add('is-selected');
+      });
+    });
+
+    document.querySelectorAll('[data-rpe]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.logDraft.rpe_1_10 = Number(btn.getAttribute('data-rpe'));
+        document.querySelectorAll('[data-rpe]').forEach((b) => b.classList.remove('is-selected'));
+        btn.classList.add('is-selected');
+      });
+    });
+
+    const decBtn = document.getElementById('misses-dec');
+    const incBtn = document.getElementById('misses-inc');
+    const missesVal = document.getElementById('misses-val');
+    if (decBtn && incBtn && missesVal) {
+      decBtn.addEventListener('click', () => {
+        state.logDraft.pummit_kpl = Math.max(0, state.logDraft.pummit_kpl - 1);
+        missesVal.textContent = String(state.logDraft.pummit_kpl);
+      });
+      incBtn.addEventListener('click', () => {
+        state.logDraft.pummit_kpl = Math.min(30, state.logDraft.pummit_kpl + 1);
+        missesVal.textContent = String(state.logDraft.pummit_kpl);
+      });
+    }
+
+    const succEl = document.getElementById('log-successes');
+    const chalEl = document.getElementById('log-challenges');
+    if (succEl) succEl.addEventListener('input', () => { state.logDraft.onnistumiset_huomiot = succEl.value; });
+    if (chalEl) chalEl.addEventListener('input', () => { state.logDraft.haasteet_kivut = chalEl.value; });
+
+    const form = document.getElementById('workout-log-form');
+    if (form) {
+      form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const saveBtn = document.getElementById('save-log-btn');
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Tallennetaan…';
+
+        const exercises = Array.isArray(workoutData.exercises) ? workoutData.exercises : [];
+        const progressMap = state.setProgress[activeWorkout.workout_id] || {};
+        let completedSets = 0;
+        let totalSets = 0;
+
+        const actualExercises = exercises.map((ex, exIdx) => ({
+          order: ex.order || exIdx + 1,
+          name: ex.name,
+          sets: (ex.sets || []).map((s, sIdx) => {
+            const done = Boolean(progressMap[exIdx + ':' + sIdx]);
+            totalSets++;
+            if (done) completedSets++;
+            return {
+              reps: s.reps,
+              pct: s.pct,
+              weight_kg: s.weight_kg,
+              done: done
+            };
+          })
+        }));
+
+        const actualPayload = {
+          title: workoutData.title || activeWorkout.workout_id,
+          completed_sets: completedSets,
+          total_sets: totalSets,
+          exercises: actualExercises
+        };
+
+        try {
+          await apiCall('saveWorkoutLog', {
+            workout_id: activeWorkout.workout_id,
+            suunniteltu_pvm: activeWorkout.suunniteltu_pvm,
+            suoritettu_pvm: state.logDraft.suoritettu_pvm || todayIso(),
+            vireystila_1_5: state.logDraft.vireystila_1_5,
+            rpe_1_10: state.logDraft.rpe_1_10,
+            pummit_kpl: state.logDraft.pummit_kpl,
+            onnistumiset_huomiot: state.logDraft.onnistumiset_huomiot,
+            haasteet_kivut: state.logDraft.haasteet_kivut,
+            toteutunut_json: JSON.stringify(actualPayload)
+          });
+
+          // Nollataan treenin sarjakuittaukset ja luonnos
+          delete state.setProgress[activeWorkout.workout_id];
+          saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+          state.logDraft = {
+            suoritettu_pvm: todayIso(),
+            vireystila_1_5: 4,
+            rpe_1_10: 7,
+            pummit_kpl: 0,
+            onnistumiset_huomiot: '',
+            haasteet_kivut: ''
+          };
+
+          const refreshed = await apiCall('getAthleteDashboard');
+          state.logs = refreshed.logs || [];
+          state.workouts = refreshed.workouts || [];
+          if (state.user.rooli === 'coach') {
+            state.coachData = await apiCall('getCoachDashboard');
+          }
+
+          showToast('Treeniloki tallennettu onnistuneesti!', 'success');
+          if (state.user.rooli !== 'coach') {
+            state.activeTab = 'history';
+            renderApp();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          } else {
+            renderWorkoutsPanel();
+          }
+        } catch (err) {
+          showToast(err.message || 'Tallennus epäonnistui.', 'error');
+        } finally {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Tallenna treeniloki';
+        }
+      });
+    }
+  }
+
+  /* ==========================================================================
+   * 6. URHEILIJA: KALENTERI & HISTORIA
+   * ========================================================================== */
+
+  function renderHistoryPanel() {
+    const container = document.getElementById('panel-history');
+    const year = state.calendarCursor.getFullYear();
+    const month = state.calendarCursor.getMonth();
+
+    const monthName = new Intl.DateTimeFormat('fi-FI', { month: 'long', year: 'numeric' }).format(
+      new Date(year, month, 1)
+    );
+
+    const logDates = new Map();
+    state.logs.forEach((l) => {
+      const d = String(l.suoritettu_pvm || '').slice(0, 10);
+      if (!d) return;
+      const cur = logDates.get(d) || { count: 0, hasAlert: false };
+      cur.count++;
+      if (isLogFlagged(l)) cur.hasAlert = true;
+      logDates.set(d, cur);
+    });
+
+    const plannedDates = new Set(
+      state.workouts.map((w) => String(w.suunniteltu_pvm || '').slice(0, 10)).filter(Boolean)
+    );
+
+    const firstDay = new Date(year, month, 1);
+    const startOffset = (firstDay.getDay() + 6) % 7; // Maanantai = 0
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const todayStr = todayIso();
+
+    let calCells = ['Ma', 'Ti', 'Ke', 'To', 'Pe', 'La', 'Su']
+      .map((dow) => '<div class="cal-dow">' + dow + '</div>')
+      .join('');
+
+    for (let i = 0; i < startOffset; i++) {
+      calCells += '<div class="cal-day is-empty"></div>';
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const iso = year + '-' + pad2(month + 1) + '-' + pad2(day);
+      const logInfo = logDates.get(iso);
+      const hasPlanned = plannedDates.has(iso);
+      const cls = ['cal-day', 'tabular'];
+      if (iso === todayStr) cls.push('is-today');
+      if (logInfo) cls.push('has-log');
+      if (hasPlanned) cls.push('has-planned');
+
+      let dots = '';
+      if (logInfo) dots += '<span class="cal-dot dot-log"></span>';
+      if (hasPlanned) dots += '<span class="cal-dot dot-planned"></span>';
+      if (logInfo && logInfo.hasAlert) dots += '<span class="cal-dot dot-alert"></span>';
+
+      calCells +=
+        '<div class="' + cls.join(' ') + '">' +
+          '<span>' + day + '</span>' +
+          (dots ? '<div class="cal-dots">' + dots + '</div>' : '') +
+        '</div>';
+    }
+
+    let html =
+      '<div class="section-header">' +
+        '<div><h2>Kalenteri & historia</h2><p class="muted small">Seuraa tehtyjä treenejä, rasitusta ja palautumista.</p></div>' +
+        '<span class="badge badge-navy tabular">' + state.logs.length + ' kirjattua treeniä</span>' +
+      '</div>' +
+
+      '<section class="card calendar-card">' +
+        '<div class="calendar-head">' +
+          '<button type="button" class="btn btn-secondary btn-sm" id="cal-prev" aria-label="Edellinen kuukausi">←</button>' +
+          '<h3>' + escapeHtml(monthName) + '</h3>' +
+          '<button type="button" class="btn btn-secondary btn-sm" id="cal-next" aria-label="Seuraava kuukausi">→</button>' +
+        '</div>' +
+        '<div class="calendar-grid">' + calCells + '</div>' +
+        '<div class="calendar-legend">' +
+          '<span class="legend-item"><span class="cal-dot dot-log"></span>Tehty treeni</span>' +
+          '<span class="legend-item"><span class="cal-dot dot-planned"></span>Suunniteltu</span>' +
+          '<span class="legend-item"><span class="cal-dot dot-alert"></span>Haaste / pummit</span>' +
+        '</div>' +
+      '</section>';
+
+    if (!state.logs.length) {
+      html +=
+        '<div class="card empty-state">' +
+          '<h3>Ei vielä kirjattuja harjoituksia</h3>' +
+          '<p>Kun tallennat ensimmäisen treenilokin Treenit-välilehdeltä, se näkyy täällä.</p>' +
+        '</div>';
+    } else {
+      state.logs.forEach((log) => {
+        html += renderLogCardHtml(log);
+      });
+    }
+
+    container.innerHTML = html;
+
+    document.getElementById('cal-prev').addEventListener('click', () => {
+      state.calendarCursor = new Date(year, month - 1, 1);
+      renderHistoryPanel();
+    });
+    document.getElementById('cal-next').addEventListener('click', () => {
+      state.calendarCursor = new Date(year, month + 1, 1);
+      renderHistoryPanel();
+    });
+  }
+
+  function renderLogCardHtml(log) {
+    const actual = log.toteutunut || safeParseJson(log.toteutunut_json);
+    const title = (actual && actual.title) || log.workout_id || 'Harjoitus';
+    const rpeBadgeClass = Number(log.rpe_1_10) >= CONFIG.ALERT_THRESHOLDS.HIGH_RPE ? 'badge-red' : 'badge-blue';
+    const missBadgeClass = Number(log.pummit_kpl) >= CONFIG.ALERT_THRESHOLDS.HIGH_MISSES ? 'badge-red' : 'badge-neutral';
+    const readyBadgeClass = Number(log.vireystila_1_5) <= CONFIG.ALERT_THRESHOLDS.LOW_READINESS ? 'badge-gold' : 'badge-green';
+
+    let detailsHtml = '';
+    if (actual && Array.isArray(actual.exercises) && actual.exercises.length) {
+      const rows = actual.exercises.map((ex) => {
+        const setsSummary = (ex.sets || [])
+          .map((s) => (s.done ? '✓ ' : '○ ') + (s.reps || '') + '×' + (s.weight_kg || '') + 'kg')
+          .join(' · ');
+        return '<li style="margin-bottom:4px;"><strong>' + escapeHtml(ex.name || '') + ':</strong> <span class="tabular muted">' + escapeHtml(setsSummary) + '</span></li>';
+      }).join('');
+      detailsHtml =
+        '<details class="athlete-details-drawer">' +
+          '<summary>Näytä toteutuneet sarjat (' + escapeHtml(String(actual.completed_sets || 0)) + '/' + escapeHtml(String(actual.total_sets || 0)) + ')</summary>' +
+          '<ul style="padding-left:18px;margin:8px 0 0;font-size:0.86rem;">' + rows + '</ul>' +
+        '</details>';
+    }
+
+    return (
+      '<article class="card log-card">' +
+        '<div class="log-card-top">' +
+          '<h3 class="log-card-title">' + escapeHtml(title) + '</h3>' +
+          '<span class="muted small tabular">' + escapeHtml(formatDateFi(log.suoritettu_pvm)) + '</span>' +
+        '</div>' +
+        '<div class="metric-strip tabular">' +
+          '<span class="badge ' + readyBadgeClass + '">Vireys ' + escapeHtml(String(log.vireystila_1_5)) + '/5</span>' +
+          '<span class="badge ' + rpeBadgeClass + '">RPE ' + escapeHtml(String(log.rpe_1_10)) + '/10</span>' +
+          '<span class="badge ' + missBadgeClass + '">Pummit: ' + escapeHtml(String(log.pummit_kpl || 0)) + '</span>' +
+        '</div>' +
+        (log.onnistumiset_huomiot
+          ? '<div class="log-text-block is-success"><strong>Onnistumiset:</strong> ' + escapeHtml(log.onnistumiset_huomiot) + '</div>'
+          : '') +
+        (log.haasteet_kivut
+          ? '<div class="log-text-block is-challenge"><strong>Haasteet / kivut:</strong> ' + escapeHtml(log.haasteet_kivut) + '</div>'
+          : '') +
+        detailsHtml +
+      '</article>'
+    );
+  }
+
+  /* ==========================================================================
+   * 7. OMA PROFIILI & 1RM-MAKSIMIT
+   * ========================================================================== */
+
+  function renderProfilePanel() {
+    const container = document.getElementById('panel-profile');
+    const u = state.user;
+    const total = calcOlympicTotal(u);
+
+    const maxInputs = Object.keys(MAX_LABELS)
+      .map((field) => {
+        return (
+          '<div class="field" style="margin-bottom:0;">' +
+            '<label for="max-' + field + '">' + escapeHtml(MAX_LABELS[field]) + ' (kg)</label>' +
+            '<input id="max-' + field + '" name="' + field + '" type="number" step="0.5" min="0" max="400" class="tabular" value="' + escapeHtml(String(u[field] !== undefined && u[field] !== null ? u[field] : '')) + '">' +
+          '</div>'
+        );
+      })
+      .join('');
+
+    container.innerHTML =
+      '<div class="section-header">' +
+        '<div><h2>Oma profiili & maksimit</h2><p class="muted small">Päivitä 1RM-tulosennätyksesi, jotta tulevien ohjelmien kilot pysyvät ajan tasalla.</p></div>' +
+      '</div>' +
+
+      '<section class="card">' +
+        '<div class="profile-hero">' +
+          '<div>' +
+            '<h3 style="font-size:1.75rem;">' + escapeHtml(u.nimi) + '</h3>' +
+            '<div class="metric-strip" style="margin-top:8px;margin-bottom:0;">' +
+              '<span class="badge badge-navy">' + escapeHtml(u.ryhma || 'TAK') + '</span>' +
+              (u.ikaluokka ? '<span class="badge badge-blue">' + escapeHtml(u.ikaluokka) + '</span>' : '') +
+              '<span class="badge badge-neutral">' + escapeHtml(u.athlete_id) + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="total-pill tabular">' +
+            '<span>Yhteistulos (T + TY)</span>' +
+            '<strong>' + (total > 0 ? total + ' kg' : '–') + '</strong>' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="profile-notes-grid">' +
+          '<div class="profile-note-item"><strong>Vahvuudet</strong><span>' + escapeHtml(u.vahvuudet || '–') + '</span></div>' +
+          '<div class="profile-note-item"><strong>Kehityskohteet / heikkoudet</strong><span>' + escapeHtml(u.heikkoudet || '–') + '</span></div>' +
+          '<div class="profile-note-item"><strong>Vammat ja rajoitteet</strong><span>' + escapeHtml(u.vammat_rajoitteet || 'Ei merkittyjä rajoitteita') + '</span></div>' +
+          '<div class="profile-note-item"><strong>Palautumisprofiili</strong><span>' + escapeHtml(u.palautumisprofiili || '–') + '</span></div>' +
+        '</div>' +
+      '</section>' +
+
+      '<section class="card">' +
+        '<h3 style="font-size:1.5rem;margin-bottom:4px;">1RM-maksimit</h3>' +
+        '<p class="muted small" style="margin-bottom:14px;">Muutokset tallentuvat suoraan Google Sheetsin <code>Urheilijat</code>-välilehdelle.</p>' +
+        '<form id="maxes-form">' +
+          '<div class="maxes-grid">' + maxInputs + '</div>' +
+          '<div style="margin-top:16px;">' +
+            '<button id="save-maxes-btn" type="submit" class="btn btn-primary btn-block">Tallenna 1RM-maksimit</button>' +
+          '</div>' +
+        '</form>' +
+      '</section>';
+
+    document.getElementById('maxes-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      const btn = document.getElementById('save-maxes-btn');
+      btn.disabled = true;
+      btn.textContent = 'Tallennetaan…';
+
+      const maxes = {};
+      Object.keys(MAX_LABELS).forEach((field) => {
+        const input = document.getElementById('max-' + field);
+        maxes[field] = input ? input.value.trim() : '';
+      });
+
+      try {
+        const res = await apiCall('updateMaxes', { maxes: maxes });
+        state.user = res.user;
+        renderProfilePanel();
+        showToast('1RM-maksimit päivitetty!', 'success');
+      } catch (err) {
+        showToast(err.message || 'Maksimien päivitys epäonnistui.', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Tallenna 1RM-maksimit';
+      }
+    });
+  }
+
+  /* ==========================================================================
+   * 8. VALMENTAJA: RYHMÄN TILANNEKUVA
+   * ========================================================================== */
+
+  function renderCoachOverviewPanel() {
+    const container = document.getElementById('panel-coach-overview');
+    const data = state.coachData;
+
+    if (!data) {
+      container.innerHTML = '<div class="card empty-state"><h3>Valmentajan tietoja ei ladattu</h3></div>';
+      return;
+    }
+
+    const athletes = data.athletes || [];
+    const logs = data.logs || [];
+    const workouts = data.workouts || [];
+    const athleteById = new Map(athletes.map((a) => [a.athlete_id, a]));
+
+    // Viimeisen 7 päivän lokit
+    const sevenDaysAgo = new Date();
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+    const cutoffIso = toIsoDate(sevenDaysAgo);
+    const recentLogsCount = logs.filter((l) => String(l.suoritettu_pvm || '') >= cutoffIso).length;
+
+    // Poikkeamat (kivut/haasteet, paljon pummeja, korkea RPE tai matala vireys)
+    const flaggedLogs = logs.filter(isLogFlagged);
+
+    let html =
+      '<div class="section-header">' +
+        '<div><h2>Ryhmän tilannekuva · ' + escapeHtml(data.group || 'TAK') + '</h2>' +
+        '<p class="muted small">Nostaa esiin kivut, pummit ja viimeisimmät harjoituskirjaukset.</p></div>' +
+      '</div>' +
+
+      '<div class="kpi-grid tabular">' +
+        '<div class="kpi-card"><div class="kpi-label">Urheilijoita</div><div class="kpi-value">' + athletes.length + '</div></div>' +
+        '<div class="kpi-card"><div class="kpi-label">Lokeja (7 pv)</div><div class="kpi-value">' + recentLogsCount + '</div></div>' +
+        '<div class="kpi-card ' + (flaggedLogs.length ? 'has-alerts' : '') + '"><div class="kpi-label">Huomioitavat</div><div class="kpi-value">' + flaggedLogs.length + '</div></div>' +
+      '</div>';
+
+    // Poikkeamien nosto esiin
+    html += '<section class="card"><h3 style="font-size:1.5rem;margin-bottom:10px;">Poikkeamat ja huomiot</h3>';
+    if (!flaggedLogs.length) {
+      html += '<p class="muted">Ei raportoituja kipuja, korkeaa pummimäärää tai kuormitushälytyksiä.</p>';
+    } else {
+      flaggedLogs.slice(0, 8).forEach((log) => {
+        const ath = athleteById.get(log.athlete_id);
+        const reasons = getAlertReasons(log);
+        html +=
+          '<div class="alert-card">' +
+            '<div class="alert-card-top">' +
+              '<strong>' + escapeHtml(ath ? ath.nimi : log.athlete_id) + '</strong>' +
+              '<span class="muted small tabular">' + escapeHtml(formatDateFi(log.suoritettu_pvm)) + '</span>' +
+            '</div>' +
+            '<div class="metric-strip" style="margin-bottom:8px;">' +
+              reasons.map((r) => '<span class="badge badge-red">' + escapeHtml(r) + '</span>').join('') +
+            '</div>' +
+            (log.haasteet_kivut
+              ? '<p class="small" style="color:#6E1516;margin-bottom:8px;">' + escapeHtml(log.haasteet_kivut) + '</p>'
+              : '') +
+            '<button type="button" class="btn btn-secondary btn-sm" data-jump-athlete="' + escapeHtml(log.athlete_id) + '">Avaa urheilijan tiedot →</button>' +
+          '</div>';
+      });
+    }
+    html += '</section>';
+
+    // Kuka on treenannut viimeksi
+    const latestLogByAthlete = new Map();
+    logs.forEach((l) => {
+      const prev = latestLogByAthlete.get(l.athlete_id);
+      if (!prev || String(l.suoritettu_pvm || '') > String(prev.suoritettu_pvm || '')) {
+        latestLogByAthlete.set(l.athlete_id, l);
+      }
+    });
+
+    const publishedCountByAthlete = new Map();
+    workouts.forEach((w) => {
+      if (String(w.tila || '').toLowerCase() === 'julkaistu') {
+        publishedCountByAthlete.set(w.athlete_id, (publishedCountByAthlete.get(w.athlete_id) || 0) + 1);
+      }
+    });
+
+    const sortedAthletes = athletes.slice().sort((a, b) => {
+      const la = latestLogByAthlete.get(a.athlete_id);
+      const lb = latestLogByAthlete.get(b.athlete_id);
+      return String((lb && lb.suoritettu_pvm) || '').localeCompare(String((la && la.suoritettu_pvm) || ''));
+    });
+
+    html += '<section class="card"><h3 style="font-size:1.5rem;margin-bottom:6px;">Viimeisin treeni ryhmässä</h3>';
+    if (!sortedAthletes.length) {
+      html += '<p class="muted">Ryhmässä ei ole vielä urheilijoita.</p>';
+    } else {
+      sortedAthletes.forEach((ath) => {
+        const lastLog = latestLogByAthlete.get(ath.athlete_id);
+        const pubCount = publishedCountByAthlete.get(ath.athlete_id) || 0;
+        html +=
+          '<div class="activity-row">' +
+            '<div>' +
+              '<strong>' + escapeHtml(ath.nimi) + '</strong> <span class="muted small">(' + escapeHtml(ath.ikaluokka || ath.ryhma) + ')</span>' +
+              '<div class="muted small tabular">' +
+                (lastLog
+                  ? 'Viimeisin treeni: <strong>' + escapeHtml(formatDateFi(lastLog.suoritettu_pvm)) + '</strong> · Vireys ' + lastLog.vireystila_1_5 + '/5 · RPE ' + lastLog.rpe_1_10 + ' · Pummit ' + (lastLog.pummit_kpl || 0)
+                  : 'Ei vielä kirjattuja treenejä') +
+              '</div>' +
+            '</div>' +
+            '<div class="btn-row" style="align-items:center;">' +
+              '<span class="badge ' + (pubCount > 0 ? 'badge-blue' : 'badge-neutral') + '">' + pubCount + ' julkaistu</span>' +
+              '<button type="button" class="btn btn-secondary btn-sm" data-jump-athlete="' + escapeHtml(ath.athlete_id) + '">Profiili</button>' +
+            '</div>' +
+          '</div>';
+      });
+    }
+    html += '</section>';
+
+    container.innerHTML = html;
+
+    container.querySelectorAll('[data-jump-athlete]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.highlightedAthleteId = btn.getAttribute('data-jump-athlete');
+        state.coachSearch = '';
+        state.activeTab = 'coach-athletes';
+        renderApp();
+      });
+    });
+  }
+
+  /* ==========================================================================
+   * 9. VALMENTAJA: URHEILIJALISTAUS
+   * ========================================================================== */
+
+  function renderCoachAthletesPanel() {
+    const container = document.getElementById('panel-coach-athletes');
+    const data = state.coachData;
+    if (!data) return;
+
+    const athletes = data.athletes || [];
+    const workouts = data.workouts || [];
+    const logs = data.logs || [];
+    const q = state.coachSearch.trim().toLowerCase();
+
+    const filtered = athletes.filter((a) => {
+      if (!q) return true;
+      const hay = [a.nimi, a.athlete_id, a.ikaluokka, a.vahvuudet, a.heikkoudet, a.vammat_rajoitteet]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+
+    let html =
+      '<div class="section-header">' +
+        '<div><h2>Urheilijalistaus · ' + escapeHtml(data.group || 'TAK') + '</h2>' +
+        '<p class="muted small">Maksimit, vahvuudet, rajoitteet sekä viimeisimmät treenilokit.</p></div>' +
+      '</div>' +
+      '<div class="field">' +
+        '<input id="coach-athlete-search" type="search" placeholder="Hae urheilijaa, vammaa tai vahvuutta…" value="' + escapeHtml(state.coachSearch) + '">' +
+      '</div>';
+
+    if (!filtered.length) {
+      html += '<div class="card empty-state"><h3>Ei osumia haulla</h3></div>';
+    } else {
+      filtered.forEach((ath) => {
+        const athLogs = logs.filter((l) => l.athlete_id === ath.athlete_id);
+        const athWorkouts = workouts.filter((w) => w.athlete_id === ath.athlete_id);
+        const total = calcOlympicTotal(ath);
+        const isHighlighted = state.highlightedAthleteId === ath.athlete_id;
+
+        const miniMaxHtml = Object.keys(MAX_LABELS)
+          .map((field) => {
+            const val = ath[field] ? ath[field] + ' kg' : '–';
+            return '<div class="mini-max-box tabular"><span>' + escapeHtml(MAX_LABELS[field]) + '</span><strong>' + escapeHtml(val) + '</strong></div>';
+          })
+          .join('');
+
+        const logsListHtml = athLogs.length
+          ? athLogs.slice(0, 5).map((l) => {
+              const flagged = isLogFlagged(l);
+              return (
+                '<div style="padding:10px 0;border-bottom:1px solid var(--border-subtle);">' +
+                  '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+                    '<strong class="tabular">' + escapeHtml(formatDateFi(l.suoritettu_pvm)) + ' · ' + escapeHtml((l.toteutunut && l.toteutunut.title) || l.workout_id) + '</strong>' +
+                    '<span class="badge ' + (flagged ? 'badge-red' : 'badge-green') + ' tabular">Vireys ' + l.vireystila_1_5 + '/5 · RPE ' + l.rpe_1_10 + ' · Pummit ' + (l.pummit_kpl || 0) + '</span>' +
+                  '</div>' +
+                  (l.onnistumiset_huomiot ? '<p class="small" style="margin-top:4px;color:#145333;">+ ' + escapeHtml(l.onnistumiset_huomiot) + '</p>' : '') +
+                  (l.haasteet_kivut ? '<p class="small" style="margin-top:4px;color:#8E1A1B;">! ' + escapeHtml(l.haasteet_kivut) + '</p>' : '') +
+                '</div>'
+              );
+            }).join('')
+          : '<p class="muted small" style="margin-top:8px;">Ei vielä treenilokeja.</p>';
+
+        const workoutsListHtml = athWorkouts.length
+          ? athWorkouts.slice(0, 4).map((w) => {
+              const t = w.treeni || safeParseJson(w.treeni_json) || {};
+              return (
+                '<div style="padding:8px 0;border-bottom:1px solid var(--border-subtle);">' +
+                  '<div style="display:flex;justify-content:space-between;gap:8px;">' +
+                    '<strong>' + escapeHtml(t.title || w.workout_id) + '</strong>' +
+                    '<span class="badge ' + (w.tila === 'Julkaistu' ? 'badge-green' : 'badge-neutral') + '">' + escapeHtml(w.tila) + ' · ' + escapeHtml(formatDateFi(w.suunniteltu_pvm)) + '</span>' +
+                  '</div>' +
+                  (w.ai_muutokset ? '<p class="small muted" style="margin-top:4px;">AI: ' + escapeHtml(w.ai_muutokset) + '</p>' : '') +
+                '</div>'
+              );
+            }).join('')
+          : '<p class="muted small" style="margin-top:8px;">Ei suunniteltuja treenejä.</p>';
+
+        html +=
+          '<article class="card athlete-card" id="athlete-card-' + escapeHtml(ath.athlete_id) + '" style="' + (isHighlighted ? 'border:2px solid var(--tak-crimson);' : '') + '">' +
+            '<div class="athlete-card-head">' +
+              '<div>' +
+                '<h3 style="font-size:1.6rem;">' + escapeHtml(ath.nimi) + '</h3>' +
+                '<div class="metric-strip" style="margin-top:4px;margin-bottom:0;">' +
+                  '<span class="badge badge-navy">' + escapeHtml(ath.ryhma) + '</span>' +
+                  (ath.ikaluokka ? '<span class="badge badge-blue">' + escapeHtml(ath.ikaluokka) + '</span>' : '') +
+                  '<span class="badge badge-neutral">' + escapeHtml(ath.athlete_id) + '</span>' +
+                '</div>' +
+              '</div>' +
+              '<div class="badge badge-navy tabular" style="font-size:0.9rem;padding:6px 12px;">Yhteistulos ' + (total > 0 ? total + ' kg' : '–') + '</div>' +
+            '</div>' +
+
+            '<div class="mini-max-grid">' + miniMaxHtml + '</div>' +
+
+            '<div class="profile-notes-grid">' +
+              '<div class="profile-note-item"><strong>Vahvuudet</strong><span>' + escapeHtml(ath.vahvuudet || '–') + '</span></div>' +
+              '<div class="profile-note-item"><strong>Heikkoudet</strong><span>' + escapeHtml(ath.heikkoudet || '–') + '</span></div>' +
+              '<div class="profile-note-item"><strong>Vammat / rajoitteet</strong><span>' + escapeHtml(ath.vammat_rajoitteet || 'Ei rajoitteita') + '</span></div>' +
+              '<div class="profile-note-item"><strong>Palautumisprofiili</strong><span>' + escapeHtml(ath.palautumisprofiili || '–') + '</span></div>' +
+            '</div>' +
+
+            '<details class="athlete-details-drawer" ' + (isHighlighted ? 'open' : '') + '>' +
+              '<summary>Viimeisimmät treenilokit (' + athLogs.length + ')</summary>' +
+              logsListHtml +
+            '</details>' +
+
+            '<details class="athlete-details-drawer">' +
+              '<summary>Suunnitellut treenit (' + athWorkouts.length + ')</summary>' +
+              workoutsListHtml +
+            '</details>' +
+          '</article>';
+      });
+    }
+
+    container.innerHTML = html;
+
+    const searchInput = document.getElementById('coach-athlete-search');
+    if (searchInput) {
+      searchInput.addEventListener('input', () => {
+        state.coachSearch = searchInput.value;
+        state.highlightedAthleteId = null;
+        renderCoachAthletesPanel();
+        const refocused = document.getElementById('coach-athlete-search');
+        if (refocused) {
+          refocused.focus();
+          refocused.setSelectionRange(refocused.value.length, refocused.value.length);
+        }
+      });
+    }
+
+    if (state.highlightedAthleteId) {
+      const targetCard = document.getElementById('athlete-card-' + state.highlightedAthleteId);
+      if (targetCard) {
+        targetCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      state.highlightedAthleteId = null;
+    }
+  }
+
+  /* ==========================================================================
+   * 10. APUFUNKTIOT (LEVYPAINOT, PÄIVÄT, HÄLYTYKSET, TURVALLISUUS)
+   * ========================================================================== */
+
+  function formatPlateHint(totalKg, barKg) {
+    if (!totalKg || isNaN(totalKg) || totalKg < barKg) return '';
+    if (totalKg === barKg) return 'Pelkkä ' + barKg + ' kg tanko';
+
+    let perSide = (totalKg - barKg) / 2;
+    const plates = [25, 20, 15, 10, 5, 2.5, 2, 1.5, 1, 0.5];
+    const used = [];
+
+    for (let i = 0; i < plates.length; i++) {
+      const p = plates[i];
+      while (perSide + 1e-6 >= p) {
+        used.push(p);
+        perSide = Math.round((perSide - p) * 100) / 100;
+      }
+    }
+
+    if (!used.length) return '';
+    return used.join(' + ') + ' kg / puoli';
+  }
+
+  function calcOlympicTotal(u) {
+    const s = Number(u && u.tempaus_1rm) || 0;
+    const cj = Number(u && u.tyonto_1rm) || 0;
+    return s > 0 && cj > 0 ? s + cj : 0;
+  }
+
+  function isLogFlagged(log) {
+    return getAlertReasons(log).length > 0;
+  }
+
+  function getAlertReasons(log) {
+    const t = CONFIG.ALERT_THRESHOLDS || { HIGH_MISSES: 2, HIGH_RPE: 9, LOW_READINESS: 2 };
+    const reasons = [];
+    if (String(log.haasteet_kivut || '').trim()) {
+      reasons.push('Haaste / kipu');
+    }
+    if (Number(log.pummit_kpl || 0) >= t.HIGH_MISSES) {
+      reasons.push(log.pummit_kpl + ' pummia');
+    }
+    if (Number(log.rpe_1_10 || 0) >= t.HIGH_RPE) {
+      reasons.push('Korkea RPE ' + log.rpe_1_10);
+    }
+    if (log.vireystila_1_5 !== '' && Number(log.vireystila_1_5) <= t.LOW_READINESS) {
+      reasons.push('Matala vireys ' + log.vireystila_1_5 + '/5');
+    }
+    return reasons;
+  }
+
+  function todayIso() {
+    return toIsoDate(new Date());
+  }
+
+  function toIsoDate(dateObj) {
+    return dateObj.getFullYear() + '-' + pad2(dateObj.getMonth() + 1) + '-' + pad2(dateObj.getDate());
+  }
+
+  function pad2(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  function formatDateFi(isoStr) {
+    const s = String(isoStr || '').trim();
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return s || '–';
+    return Number(m[3]) + '.' + Number(m[2]) + '.' + m[1];
+  }
+
+  function safeParseJson(str) {
+    if (!str || typeof str !== 'string') return null;
+    try {
+      return JSON.parse(str);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str === null || str === undefined ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function loadSavedCreds() {
+    return (
+      loadJsonStorage(localStorage, STORAGE_KEYS.CREDS, null) ||
+      loadJsonStorage(sessionStorage, STORAGE_KEYS.CREDS, null)
+    );
+  }
+
+  function saveCreds(creds) {
+    clearSavedCreds();
+    const target = creds.remember ? localStorage : sessionStorage;
+    saveJsonStorage(target, STORAGE_KEYS.CREDS, creds);
+  }
+
+  function clearSavedCreds() {
+    localStorage.removeItem(STORAGE_KEYS.CREDS);
+    sessionStorage.removeItem(STORAGE_KEYS.CREDS);
+  }
+
+  function loadJsonStorage(storage, key, fallback) {
+    try {
+      const raw = storage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function saveJsonStorage(storage, key, val) {
+    try {
+      storage.setItem(key, JSON.stringify(val));
+    } catch (_) {
+      // Sivuutetaan tallennusvirhe esim. yksityisessä selauksessa
+    }
+  }
+
+  function showToast(message, type) {
+    const container = document.getElementById('toast-container');
+    const el = document.createElement('div');
+    el.className = 'toast' + (type ? ' is-' + type : '');
+    el.textContent = message;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 3400);
+  }
+
+  /* Inline SVG -ikonit */
+  function iconBarbell() {
+    return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5v11"/><path d="M17.5 6.5v11"/><path d="M3 9.5v5"/><path d="M21 9.5v5"/><path d="M6.5 12h11"/></svg>';
+  }
+  function iconCalendar() {
+    return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>';
+  }
+  function iconUser() {
+    return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+  }
+  function iconUsers() {
+    return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+  }
+  function iconPulse() {
+    return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
+  }
+  function iconCheck() {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+  }
+  function iconSpark() {
+    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>';
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
