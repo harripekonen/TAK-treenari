@@ -661,6 +661,67 @@
       };
     }
 
+    if (req.action === 'updatePrRecord' || req.action === 'deletePrRecord') {
+      const prId = String(req.pr_id || '').trim();
+      const idx = (db.pr_history || []).findIndex((r) => r.pr_id === prId);
+      if (idx === -1) throw new Error('Ennätysmerkintää ei löytynyt.');
+      const existing = db.pr_history[idx];
+      if (
+        String(existing.athlete_id || '').toLowerCase() !== user.athlete_id.toLowerCase() &&
+        user.rooli !== 'coach' &&
+        user.rooli !== 'admin'
+      ) {
+        throw new Error('Voit muokata vain omia ennätysmerkintöjäsi.');
+      }
+      const affected = [existing.liike];
+      if (req.action === 'deletePrRecord') {
+        db.pr_history.splice(idx, 1);
+      } else {
+        const newLiike = String(req.liike || '').trim();
+        const newToistot = String(req.toistot || '1RM').trim().toUpperCase();
+        const newKg = Number(req.tulos_kg);
+        if (!newLiike || isNaN(newKg) || newKg <= 0) {
+          throw new Error('Syötä liike ja kelvollinen tulos (kg).');
+        }
+        existing.liike = newLiike;
+        existing.toistot = newToistot;
+        existing.tulos_kg = newKg;
+        if (req.pvm) existing.pvm = String(req.pvm).trim();
+        existing.huomio = String(req.huomio || '').trim();
+        if (affected.indexOf(newLiike) === -1) affected.push(newLiike);
+      }
+
+      const changedMap = {};
+      affected.forEach((lift) => {
+        if (!Object.prototype.hasOwnProperty.call(MAX_LABELS, lift)) return;
+        let best = 0;
+        db.pr_history.forEach((r) => {
+          if (r.athlete_id === user.athlete_id && r.liike === lift && String(r.toistot || '').toUpperCase() === '1RM') {
+            if (Number(r.tulos_kg) > best) best = Number(r.tulos_kg);
+          }
+        });
+        if (best > 0 && best !== (Number(user[lift]) || 0)) {
+          user[lift] = best;
+          changedMap[lift] = best;
+        }
+      });
+      const recalcCount = recalculateDemoWorkouts(user.athlete_id, changedMap);
+      saveDemoDb(db);
+      const prHistory = db.pr_history
+        .filter((r) => r.athlete_id === user.athlete_id)
+        .sort((a, b) => String(b.pvm).localeCompare(String(a.pvm)));
+      const workouts = db.workouts.filter(
+        (w) => w.athlete_id === user.athlete_id && String(w.tila).toLowerCase() === 'julkaistu'
+      );
+      return {
+        ok: true,
+        user: stripPin(user),
+        pr_history: prHistory,
+        workouts: workouts,
+        recalculated_workouts: recalcCount
+      };
+    }
+
     if (req.action === 'createAthlete') {
       if (user.rooli !== 'coach') throw new Error('Vain valmentaja voi luoda uusia urheilijoita.');
       const newId = String(req.new_athlete_id || '').trim().toLowerCase();
@@ -3164,6 +3225,116 @@
         }
       });
     }
+
+    container.querySelectorAll('[data-pr-edit-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.editingPrId = btn.getAttribute('data-pr-edit-id');
+        renderProfilePanel();
+      });
+    });
+
+    container.querySelectorAll('[data-pr-cancel-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.editingPrId = null;
+        renderProfilePanel();
+      });
+    });
+
+    const editPrForm = container.querySelector('[data-pr-edit-form]');
+    if (editPrForm) {
+      const editSelect = editPrForm.querySelector('[data-pr-edit-lift]');
+      const editCustomWrap = editPrForm.querySelector('[data-pr-edit-custom-wrap]');
+      if (editSelect && editCustomWrap) {
+        editSelect.addEventListener('change', () => {
+          if (editSelect.value === '__custom__') {
+            editCustomWrap.classList.remove('hidden');
+          } else {
+            editCustomWrap.classList.add('hidden');
+          }
+        });
+      }
+
+      editPrForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const prId = editPrForm.getAttribute('data-pr-edit-form');
+        const submitBtn = editPrForm.querySelector('button[type="submit"]');
+        const selLift = editSelect ? editSelect.value : '';
+        const customInput = editPrForm.querySelector('[data-pr-edit-custom]');
+        const liike = selLift === '__custom__' ? (customInput ? customInput.value.trim() : '') : selLift;
+        const toistot = editPrForm.querySelector('[data-pr-edit-reps]').value;
+        const tulosKg = editPrForm.querySelector('[data-pr-edit-kg]').value.trim();
+        const pvm = editPrForm.querySelector('[data-pr-edit-pvm]').value.trim();
+        const huomio = editPrForm.querySelector('[data-pr-edit-note]').value.trim();
+
+        if (!liike || !tulosKg) {
+          showToast('Syötä liike ja tulos kilogrammoina.', 'error');
+          return;
+        }
+
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Tallennetaan…';
+        }
+        try {
+          const res = await apiCall('updatePrRecord', {
+            pr_id: prId,
+            liike: liike,
+            toistot: toistot,
+            tulos_kg: Number(tulosKg),
+            pvm: pvm,
+            huomio: huomio
+          });
+          if (res.user) state.user = res.user;
+          if (Array.isArray(res.pr_history)) state.prHistory = res.pr_history;
+          if (Array.isArray(res.workouts)) {
+            syncRefreshedWorkoutsAfterMaxUpdate(res.workouts);
+          }
+          state.editingPrId = null;
+          renderProfilePanel();
+          const recalc = Number(res.recalculated_workouts) || 0;
+          if (recalc > 0) {
+            showToast('Ennätys päivitetty ja ' + recalc + ' tulevan harjoituksen kilot laskettu uudelleen!', 'success');
+          } else {
+            showToast('Ennätysmerkintä päivitetty!', 'success');
+          }
+        } catch (err) {
+          showToast(err.message || 'Ennätyksen muokkaus epäonnistui.', 'error');
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Tallenna';
+          }
+        }
+      });
+    }
+
+    container.querySelectorAll('[data-pr-delete-id]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const prId = btn.getAttribute('data-pr-delete-id');
+        if (!window.confirm('Poistetaanko tämä ennätysmerkintä? Myös 1RM-maksimi ja tulevat kilot synkronoidaan tarvittaessa.')) {
+          return;
+        }
+        btn.disabled = true;
+        try {
+          const res = await apiCall('deletePrRecord', { pr_id: prId });
+          if (res.user) state.user = res.user;
+          if (Array.isArray(res.pr_history)) state.prHistory = res.pr_history;
+          if (Array.isArray(res.workouts)) {
+            syncRefreshedWorkoutsAfterMaxUpdate(res.workouts);
+          }
+          if (state.editingPrId === prId) state.editingPrId = null;
+          renderProfilePanel();
+          const recalc = Number(res.recalculated_workouts) || 0;
+          if (recalc > 0) {
+            showToast('Ennätys poistettu ja ' + recalc + ' tulevan harjoituksen kilot päivitetty!', 'success');
+          } else {
+            showToast('Ennätysmerkintä poistettu.', 'success');
+          }
+        } catch (err) {
+          showToast(err.message || 'Ennätyksen poisto epäonnistui.', 'error');
+          btn.disabled = false;
+        }
+      });
+    });
   }
 
   function formatLiftName(liike) {
@@ -3220,9 +3391,62 @@
         .join('') +
       '</div>';
 
+    const repChoices = ['1RM', '2RM', '3RM', '5RM', '10RM'];
+
     const rowsHtml = filtered.length
       ? '<div class="pr-list">' +
         filtered.map((r) => {
+          if (state.editingPrId && state.editingPrId === r.pr_id) {
+            const isKnownLift = Boolean(MAX_LABELS[r.liike]);
+            const editLiftOpts = Object.keys(MAX_LABELS)
+              .map((key) =>
+                '<option value="' + key + '"' + (r.liike === key ? ' selected' : '') + '>' + escapeHtml(MAX_LABELS[key]) + '</option>'
+              )
+              .join('') +
+              '<option value="__custom__"' + (!isKnownLift ? ' selected' : '') + '>Muu liike…</option>';
+            const curRep = String(r.toistot || '1RM').toUpperCase();
+            const repOpts = (repChoices.indexOf(curRep) === -1 ? [curRep].concat(repChoices) : repChoices)
+              .map((rep) => '<option value="' + escapeHtml(rep) + '"' + (curRep === rep ? ' selected' : '') + '>' + escapeHtml(rep) + '</option>')
+              .join('');
+
+            return (
+              '<div class="pr-row">' +
+                '<form class="pr-edit-form" data-pr-edit-form="' + escapeHtml(r.pr_id) + '">' +
+                  '<div class="pr-add-grid">' +
+                    '<div class="field" style="margin-bottom:0;">' +
+                      '<label>Liike</label>' +
+                      '<select data-pr-edit-lift>' + editLiftOpts + '</select>' +
+                    '</div>' +
+                    '<div class="field' + (isKnownLift ? ' hidden' : '') + '" style="margin-bottom:0;" data-pr-edit-custom-wrap>' +
+                      '<label>Oma liike</label>' +
+                      '<input type="text" data-pr-edit-custom value="' + escapeHtml(isKnownLift ? '' : r.liike) + '" placeholder="esim. Voimatempaus">' +
+                    '</div>' +
+                    '<div class="field" style="margin-bottom:0;">' +
+                      '<label>Toistot</label>' +
+                      '<select data-pr-edit-reps>' + repOpts + '</select>' +
+                    '</div>' +
+                    '<div class="field" style="margin-bottom:0;">' +
+                      '<label>Tulos (kg)</label>' +
+                      '<input type="number" step="0.5" min="1" max="500" data-pr-edit-kg value="' + escapeHtml(String(r.tulos_kg)) + '" required>' +
+                    '</div>' +
+                    '<div class="field" style="margin-bottom:0;">' +
+                      '<label>Päivämäärä</label>' +
+                      '<input type="date" data-pr-edit-pvm value="' + escapeHtml(String(r.pvm || '').slice(0, 10)) + '" required>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div class="field" style="margin-top:8px;margin-bottom:0;">' +
+                    '<label>Huomio</label>' +
+                    '<input type="text" data-pr-edit-note value="' + escapeHtml(r.huomio || '') + '" placeholder="esim. sali-PR, kisatulos">' +
+                  '</div>' +
+                  '<div class="pr-edit-actions">' +
+                    '<button type="button" class="btn btn-secondary btn-sm" data-pr-cancel-edit>Peruuta</button>' +
+                    '<button type="submit" class="btn btn-primary btn-sm">Tallenna</button>' +
+                  '</div>' +
+                '</form>' +
+              '</div>'
+            );
+          }
+
           const delta = deltaByPrId[r.pr_id];
           return (
             '<div class="pr-row">' +
@@ -3236,9 +3460,15 @@
                   (r.huomio ? ' · ' + escapeHtml(r.huomio) : '') +
                 '</div>' +
               '</div>' +
-              '<div class="pr-row-right tabular">' +
-                '<div class="pr-weight">' + escapeHtml(String(r.tulos_kg)) + ' kg</div>' +
-                (delta ? '<div class="pr-delta">' + escapeHtml(delta) + '</div>' : '') +
+              '<div class="pr-row-right tabular" style="display:flex;align-items:center;gap:6px;">' +
+                '<div style="text-align:right;">' +
+                  '<div class="pr-weight">' + escapeHtml(String(r.tulos_kg)) + ' kg</div>' +
+                  (delta ? '<div class="pr-delta">' + escapeHtml(delta) + '</div>' : '') +
+                '</div>' +
+                '<div class="pr-row-actions">' +
+                  '<button type="button" class="pr-action-btn" data-pr-edit-id="' + escapeHtml(r.pr_id) + '" title="Muokkaa merkintää">Muokkaa</button>' +
+                  '<button type="button" class="pr-action-btn is-danger" data-pr-delete-id="' + escapeHtml(r.pr_id) + '" title="Poista merkintä">Poista</button>' +
+                '</div>' +
               '</div>' +
             '</div>'
           );

@@ -195,6 +195,8 @@ function routeRequest_(action, payload) {
     'updateMaxes',
     'updateProfile',
     'addPrRecord',
+    'updatePrRecord',
+    'deletePrRecord',
     'createAthlete',
     'resetAthletePin',
     'completeOnboarding',
@@ -246,6 +248,12 @@ function routeRequest_(action, payload) {
 
     case 'addPrRecord':
       return jsonResponse_(handleAddPrRecord_(user, payload));
+
+    case 'updatePrRecord':
+      return jsonResponse_(handleUpdatePrRecord_(user, payload));
+
+    case 'deletePrRecord':
+      return jsonResponse_(handleDeletePrRecord_(user, payload));
 
     case 'completeOnboarding':
       return jsonResponse_(handleCompleteOnboarding_(user, payload));
@@ -1156,6 +1164,215 @@ function handleAddPrRecord_(user, payload) {
       pr_history: getAthletePrHistory_(myId),
       workouts: getAthletePublishedWorkouts_(myId),
       recalculated_workouts: recalcCount
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Synkronoi urheilijan Urheilijat-rivin 1RM-maksimit vastaamaan Ennatyshistoria-välilehden
+ * korkeinta 1RM-tulosta muuttuneiden liikkeiden osalta, ja laskee tulevien harjoitusten
+ * sarjakilot uudelleen jos jokin 1RM-maksimi muuttui.
+ */
+function syncAthleteMaxesFromPrHistory_(athleteId, affectedLifts) {
+  const aid = String(athleteId || '').trim();
+  const uniqueLifts = [];
+  (affectedLifts || []).forEach(function (l) {
+    const clean = String(l || '').trim();
+    if (clean && CONFIG.MAX_FIELDS.indexOf(clean) !== -1 && uniqueLifts.indexOf(clean) === -1) {
+      uniqueLifts.push(clean);
+    }
+  });
+
+  const history = getAthletePrHistory_(aid);
+  const sheet = getSheetOrThrow_(CONFIG.SHEETS.ATHLETES);
+  const data = sheet.getDataRange().getValues();
+  const headers = data[0].map(function (h) { return String(h || '').trim(); });
+  const idColIdx = headers.indexOf('athlete_id');
+  const changedMap = {};
+
+  if (idColIdx !== -1 && uniqueLifts.length > 0) {
+    let rowIndex = -1;
+    for (let r = 1; r < data.length; r++) {
+      if (String(data[r][idColIdx] || '').trim().toLowerCase() === aid.toLowerCase()) {
+        rowIndex = r;
+        break;
+      }
+    }
+
+    if (rowIndex !== -1) {
+      uniqueLifts.forEach(function (lift) {
+        const colIdx = headers.indexOf(lift);
+        if (colIdx === -1) return;
+
+        let best1rm = 0;
+        history.forEach(function (rec) {
+          if (
+            String(rec.liike || '').trim() === lift &&
+            String(rec.toistot || '').trim().toUpperCase() === '1RM'
+          ) {
+            const val = Number(rec.tulos_kg) || 0;
+            if (val > best1rm) best1rm = val;
+          }
+        });
+
+        const currentVal = Number(data[rowIndex][colIdx]) || 0;
+        if (best1rm > 0 && best1rm !== currentVal) {
+          sheet.getRange(rowIndex + 1, colIdx + 1).setValue(best1rm);
+          changedMap[lift] = best1rm;
+        }
+      });
+    }
+  }
+
+  let recalcCount = 0;
+  if (Object.keys(changedMap).length > 0) {
+    recalcCount = recalculateUpcomingWorkoutsForAthlete_(aid, changedMap);
+  }
+
+  const refreshedRow = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES).filter(function (a) {
+    return String(a.athlete_id || '').trim().toLowerCase() === aid.toLowerCase();
+  })[0];
+
+  return {
+    user: refreshedRow ? sanitizeAthlete_(refreshedRow) : null,
+    pr_history: history,
+    recalculated_workouts: recalcCount
+  };
+}
+
+function handleUpdatePrRecord_(user, payload) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const prId = String(payload.pr_id || '').trim();
+    const newLiike = sanitizeSheetText_(payload.liike, 100);
+    const newToistot = sanitizeSheetText_(payload.toistot || '1RM', 20).toUpperCase();
+    const newKg = Number(String(payload.tulos_kg || '').replace(',', '.'));
+    const newPvm = String(payload.pvm || '').trim();
+    const newHuomio = sanitizeSheetText_(payload.huomio, 300);
+
+    if (!prId) {
+      return { ok: false, error: 'Muokattavan ennätyksen tunnus (pr_id) puuttuu.' };
+    }
+    if (!newLiike) {
+      return { ok: false, error: 'Valitse tai syötä liike.' };
+    }
+    if (isNaN(newKg) || newKg <= 0 || newKg > 500) {
+      return { ok: false, error: 'Syötä kelvollinen tulos kilogrammoina.' };
+    }
+
+    const sheet = getOrCreatePrSheet_();
+    const data = sheet.getDataRange().getValues();
+    if (data.length < 2) {
+      return { ok: false, error: 'Ennätysmerkintää ei löytynyt.' };
+    }
+    const headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const idCol = headers.indexOf('pr_id');
+    const athCol = headers.indexOf('athlete_id');
+    const liftCol = headers.indexOf('liike');
+    const repCol = headers.indexOf('toistot');
+    const kgCol = headers.indexOf('tulos_kg');
+    const pvmCol = headers.indexOf('pvm');
+    const noteCol = headers.indexOf('huomio');
+
+    const myId = String(user.athlete_id || '').trim().toLowerCase();
+    const myRole = String(user.rooli || 'athlete').trim().toLowerCase();
+
+    let foundRow = -1;
+    let ownerId = '';
+    let oldLiike = '';
+    for (let r = 1; r < data.length; r++) {
+      if (String(data[r][idCol] || '').trim() === prId) {
+        foundRow = r;
+        ownerId = String(data[r][athCol] || '').trim();
+        oldLiike = String(data[r][liftCol] || '').trim();
+        break;
+      }
+    }
+
+    if (foundRow === -1) {
+      return { ok: false, error: 'Ennätysmerkintää ei löytynyt.' };
+    }
+    if (ownerId.toLowerCase() !== myId && myRole !== 'coach' && myRole !== 'admin') {
+      return { ok: false, error: 'Voit muokata vain omia ennätysmerkintöjäsi.' };
+    }
+
+    const rowNum = foundRow + 1;
+    if (liftCol !== -1) sheet.getRange(rowNum, liftCol + 1).setValue(newLiike);
+    if (repCol !== -1) sheet.getRange(rowNum, repCol + 1).setValue(newToistot);
+    if (kgCol !== -1) sheet.getRange(rowNum, kgCol + 1).setValue(newKg);
+    if (pvmCol !== -1 && newPvm) sheet.getRange(rowNum, pvmCol + 1).setValue(newPvm);
+    if (noteCol !== -1) sheet.getRange(rowNum, noteCol + 1).setValue(newHuomio);
+
+    const synced = syncAthleteMaxesFromPrHistory_(ownerId, [oldLiike, newLiike]);
+
+    return {
+      ok: true,
+      user: synced.user || sanitizeAthlete_(user),
+      pr_history: synced.pr_history,
+      workouts: getAthletePublishedWorkouts_(ownerId),
+      recalculated_workouts: synced.recalculated_workouts
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleDeletePrRecord_(user, payload) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const prId = String(payload.pr_id || '').trim();
+    if (!prId) {
+      return { ok: false, error: 'Poistettavan ennätyksen tunnus (pr_id) puuttuu.' };
+    }
+
+    const sheet = getOrCreatePrSheet_();
+    const data = sheet.getDataRange().getValues();
+    if (data.length < 2) {
+      return { ok: false, error: 'Ennätysmerkintää ei löytynyt.' };
+    }
+    const headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const idCol = headers.indexOf('pr_id');
+    const athCol = headers.indexOf('athlete_id');
+    const liftCol = headers.indexOf('liike');
+
+    const myId = String(user.athlete_id || '').trim().toLowerCase();
+    const myRole = String(user.rooli || 'athlete').trim().toLowerCase();
+
+    let foundRow = -1;
+    let ownerId = '';
+    let oldLiike = '';
+    for (let r = 1; r < data.length; r++) {
+      if (String(data[r][idCol] || '').trim() === prId) {
+        foundRow = r;
+        ownerId = String(data[r][athCol] || '').trim();
+        oldLiike = String(data[r][liftCol] || '').trim();
+        break;
+      }
+    }
+
+    if (foundRow === -1) {
+      return { ok: false, error: 'Ennätysmerkintää ei löytynyt.' };
+    }
+    if (ownerId.toLowerCase() !== myId && myRole !== 'coach' && myRole !== 'admin') {
+      return { ok: false, error: 'Voit poistaa vain omia ennätysmerkintöjäsi.' };
+    }
+
+    sheet.deleteRow(foundRow + 1);
+
+    const synced = syncAthleteMaxesFromPrHistory_(ownerId, [oldLiike]);
+
+    return {
+      ok: true,
+      user: synced.user || sanitizeAthlete_(user),
+      pr_history: synced.pr_history,
+      workouts: getAthletePublishedWorkouts_(ownerId),
+      recalculated_workouts: synced.recalculated_workouts
     };
   } finally {
     lock.releaseLock();
