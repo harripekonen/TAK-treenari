@@ -193,7 +193,10 @@ function routeRequest_(action, payload) {
     'createCustomWorkout',
     'updateMaxes',
     'updateProfile',
-    'addPrRecord'
+    'addPrRecord',
+    'createAthlete',
+    'resetAthletePin',
+    'completeOnboarding'
   ];
   if (writeActions.indexOf(action) !== -1) {
     if (!checkWriteRateLimit_(String(user.athlete_id || '').trim())) {
@@ -235,6 +238,15 @@ function routeRequest_(action, payload) {
 
     case 'addPrRecord':
       return jsonResponse_(handleAddPrRecord_(user, payload));
+
+    case 'completeOnboarding':
+      return jsonResponse_(handleCompleteOnboarding_(user, payload));
+
+    case 'createAthlete':
+      return jsonResponse_(handleCreateAthlete_(user, payload));
+
+    case 'resetAthletePin':
+      return jsonResponse_(handleResetAthletePin_(user, payload));
 
     case 'getCoachDashboard':
       return jsonResponse_(handleGetCoachDashboard_(user));
@@ -499,7 +511,10 @@ function sanitizeAthlete_(row) {
     vahvuudet: String(row.vahvuudet || '').trim(),
     heikkoudet: String(row.heikkoudet || '').trim(),
     vammat_rajoitteet: String(row.vammat_rajoitteet || '').trim(),
-    palautumisprofiili: String(row.palautumisprofiili || '').trim()
+    palautumisprofiili: String(row.palautumisprofiili || '').trim(),
+    alkukysely_tila: String(row.alkukysely_tila || '').trim(),
+    nykyinen_harjoitus: String(row.nykyinen_harjoitus || '').trim(),
+    aloitusharjoitus: String(row.aloitusharjoitus || '').trim()
   };
 }
 
@@ -523,7 +538,7 @@ function handleUpdateProfile_(user, payload) {
     }
 
     let headers = data[0].map(function (h) { return String(h || '').trim(); });
-    const ensureCols = ['syntymavuosi', 'sukupuoli', 'paino_kg'];
+    const ensureCols = ['syntymavuosi', 'sukupuoli', 'paino_kg', 'alkukysely_tila', 'nykyinen_harjoitus', 'aloitusharjoitus'];
     let addedCol = false;
     ensureCols.forEach(function (colName) {
       if (headers.indexOf(colName) === -1) {
@@ -564,7 +579,10 @@ function handleUpdateProfile_(user, payload) {
     }
 
     const p = payload.profile && typeof payload.profile === 'object' ? payload.profile : payload;
-    const textFields = ['vahvuudet', 'heikkoudet', 'vammat_rajoitteet', 'palautumisprofiili'];
+    const textFields = ['vahvuudet', 'heikkoudet', 'vammat_rajoitteet', 'palautumisprofiili', 'nykyinen_harjoitus'];
+    if (isCoach_(user)) {
+      textFields.push('aloitusharjoitus');
+    }
     textFields.forEach(function (field) {
       if (!Object.prototype.hasOwnProperty.call(p, field)) return;
       const colIdx = headers.indexOf(field);
@@ -670,13 +688,26 @@ function handleGetAthleteDashboard_(user) {
     });
 
   const myPrHistory = getAthletePrHistory_(myId);
+  const myGroup = String(user.ryhma || '').trim().toLowerCase();
+  const groupPrograms = readOptionalSheetAsObjects_(CONFIG.SHEETS.PROGRAMS)
+    .filter(function (p) {
+      const g = String(p.ryhma || '').trim().toLowerCase();
+      return !myGroup || !g || g === myGroup;
+    })
+    .map(function (p) {
+      return {
+        program_id: String(p.program_id || '').trim(),
+        harjoitus_nimi: String(p.harjoitus_nimi || p.program_id || '').trim()
+      };
+    });
 
   return {
     ok: true,
     user: sanitizeAthlete_(user),
     workouts: myWorkouts,
     logs: myLogs,
-    pr_history: myPrHistory
+    pr_history: myPrHistory,
+    group_programs: groupPrograms
   };
 }
 
@@ -1190,6 +1221,18 @@ function handleGetCoachDashboard_(user) {
       return String(b.pvm || '').localeCompare(String(a.pvm || ''));
     });
 
+  const groupPrograms = readOptionalSheetAsObjects_(CONFIG.SHEETS.PROGRAMS)
+    .filter(function (p) {
+      return isGroupAllowedForCoach_(user, p.ryhma);
+    })
+    .map(function (p) {
+      return {
+        program_id: String(p.program_id || '').trim(),
+        ryhma: String(p.ryhma || '').trim(),
+        harjoitus_nimi: String(p.harjoitus_nimi || p.program_id || '').trim()
+      };
+    });
+
   return {
     ok: true,
     coach: sanitizeAthlete_(user),
@@ -1197,8 +1240,276 @@ function handleGetCoachDashboard_(user) {
     athletes: groupAthletes,
     workouts: groupWorkouts,
     logs: groupLogs,
-    pr_history: groupPrHistory
+    pr_history: groupPrHistory,
+    programs: groupPrograms
   };
+}
+
+function handleCreateAthlete_(user, payload) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Vain valmentaja voi luoda uusia urheilijoita.' };
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const nimi = sanitizeSheetText_(payload.nimi, 100);
+    const rawId = String(payload.new_athlete_id || payload.target_athlete_id || '').trim().toLowerCase();
+    const ryhma = sanitizeSheetText_(payload.ryhma || user.ryhma || CONFIG.GMAIL.DEFAULT_GROUP, 60);
+    const tempPin = String(payload.temp_pin || '').trim();
+    const startWorkout = sanitizeSheetText_(payload.aloitusharjoitus || '', 120);
+
+    if (!nimi) {
+      return { ok: false, error: 'Syötä urheilijan nimi.' };
+    }
+    if (!rawId || !/^[a-z0-9_-]{2,32}$/.test(rawId)) {
+      return { ok: false, error: 'Tunnuksen tulee olla 2–32 merkkiä (a–z, 0–9, _ tai -).' };
+    }
+    if (!isGroupAllowedForCoach_(user, ryhma)) {
+      return { ok: false, code: 'FORBIDDEN', error: 'Sinulla ei ole oikeutta lisätä urheilijaa ryhmään "' + ryhma + '".' };
+    }
+    if (tempPin.length < 6) {
+      return { ok: false, error: 'Alustavan koodin tulee olla vähintään 6 merkkiä.' };
+    }
+
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.ATHLETES);
+    let data = sheet.getDataRange().getValues();
+    let headers = data.length ? data[0].map(function (h) { return String(h || '').trim(); }) : [];
+    const ensureCols = ['syntymavuosi', 'sukupuoli', 'paino_kg', 'alkukysely_tila', 'nykyinen_harjoitus', 'aloitusharjoitus'];
+    let addedCol = false;
+    ensureCols.forEach(function (colName) {
+      if (headers.indexOf(colName) === -1) {
+        sheet.getRange(1, headers.length + 1).setValue(colName);
+        headers.push(colName);
+        addedCol = true;
+      }
+    });
+    if (addedCol) {
+      data = sheet.getDataRange().getValues();
+    }
+
+    const idColIndex = headers.indexOf('athlete_id');
+    for (let r = 1; r < data.length; r++) {
+      if (String(data[r][idColIndex] || '').trim().toLowerCase() === rawId) {
+        return { ok: false, error: 'Tunnus "' + rawId + '" on jo käytössä. Valitse toinen tunnus.' };
+      }
+    }
+
+    const rowData = {
+      athlete_id: rawId,
+      nimi: nimi,
+      ryhma: ryhma,
+      rooli: 'athlete',
+      pin_koodi: 'sha256:' + sha256Hex_(tempPin),
+      alkukysely_tila: 'Odottaa',
+      nykyinen_harjoitus: '',
+      aloitusharjoitus: startWorkout
+    };
+
+    const orderedRow = headers.map(function (h) {
+      return rowData.hasOwnProperty(h) ? rowData[h] : '';
+    });
+    sheet.appendRow(orderedRow);
+
+    return {
+      ok: true,
+      athlete: sanitizeAthlete_(rowData)
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleResetAthletePin_(user, payload) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Vain valmentaja voi nollata koodin.' };
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const targetId = String(payload.target_athlete_id || '').trim().toLowerCase();
+    const newPin = String(payload.new_pin || '').trim();
+    if (!targetId) {
+      return { ok: false, error: 'Puuttuva urheilijatunnus.' };
+    }
+    if (newPin.length < 6) {
+      return { ok: false, error: 'Uuden koodin tulee olla vähintään 6 merkkiä.' };
+    }
+
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.ATHLETES);
+    const data = sheet.getDataRange().getValues();
+    const headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const idCol = headers.indexOf('athlete_id');
+    const pinCol = headers.indexOf('pin_koodi');
+    const groupCol = headers.indexOf('ryhma');
+    if (idCol === -1 || pinCol === -1) {
+      return { ok: false, error: 'Urheilijat-välilehden rakenne on virheellinen.' };
+    }
+
+    let targetRow = -1;
+    let targetGroup = '';
+    for (let r = 1; r < data.length; r++) {
+      if (String(data[r][idCol] || '').trim().toLowerCase() === targetId) {
+        targetRow = r + 1;
+        targetGroup = groupCol !== -1 ? String(data[r][groupCol] || '').trim() : '';
+        break;
+      }
+    }
+
+    if (targetRow === -1) {
+      return { ok: false, error: 'Urheilijaa ei löytynyt.' };
+    }
+    if (!isGroupAllowedForCoach_(user, targetGroup)) {
+      return { ok: false, code: 'FORBIDDEN', error: 'Sinulla ei ole oikeutta tämän ryhmän urheilijaan.' };
+    }
+
+    sheet.getRange(targetRow, pinCol + 1).setValue('sha256:' + sha256Hex_(newPin));
+    clearLoginFailures_(targetId);
+
+    return { ok: true, athlete_id: targetId };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleCompleteOnboarding_(user, payload) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const myId = String(user.athlete_id || '').trim();
+    const newPin = String(payload.new_pin || '').trim();
+    const currentWorkout = sanitizeSheetText_(payload.nykyinen_harjoitus || '', 150);
+
+    if (newPin.length < 6) {
+      return { ok: false, error: 'Uuden oman koodin tulee olla vähintään 6 merkkiä pitkä.' };
+    }
+    if (!currentWorkout) {
+      return { ok: false, error: 'Valitse missä harjoituksessa menet nyt (tai ettet ole vielä tehnyt harjoituksia).' };
+    }
+
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.ATHLETES);
+    let data = sheet.getDataRange().getValues();
+    let headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const ensureCols = ['syntymavuosi', 'sukupuoli', 'paino_kg', 'alkukysely_tila', 'nykyinen_harjoitus', 'aloitusharjoitus'];
+    let addedCol = false;
+    ensureCols.forEach(function (colName) {
+      if (headers.indexOf(colName) === -1) {
+        sheet.getRange(1, headers.length + 1).setValue(colName);
+        headers.push(colName);
+        addedCol = true;
+      }
+    });
+    if (addedCol) {
+      data = sheet.getDataRange().getValues();
+    }
+
+    const idColIndex = headers.indexOf('athlete_id');
+    let targetRowNum = -1;
+    for (let r = 1; r < data.length; r++) {
+      if (String(data[r][idColIndex] || '').trim().toLowerCase() === myId.toLowerCase()) {
+        targetRowNum = r + 1;
+        break;
+      }
+    }
+    if (targetRowNum === -1) {
+      return { ok: false, error: 'Urheilijaprofiilia ei löytynyt.' };
+    }
+
+    // 1. Päivitetään oma uusi PIN-koodi SHA-256-tiivisteenä
+    const pinColIdx = headers.indexOf('pin_koodi');
+    if (pinColIdx !== -1) {
+      sheet.getRange(targetRowNum, pinColIdx + 1).setValue('sha256:' + sha256Hex_(newPin));
+    }
+
+    // 2. Perustiedot (syntymävuosi, sukupuoli, paino, ikäluokka)
+    let effYear = '';
+    let effGender = '';
+    if (payload.syntymavuosi !== undefined && payload.syntymavuosi !== '') {
+      const y = Number(payload.syntymavuosi);
+      if (isNaN(y) || y < 1920 || y > 2025) {
+        return { ok: false, error: 'Syntymävuoden tulee olla välillä 1920–2025.' };
+      }
+      effYear = y;
+      const col = headers.indexOf('syntymavuosi');
+      if (col !== -1) sheet.getRange(targetRowNum, col + 1).setValue(y);
+    }
+    if (payload.sukupuoli !== undefined) {
+      effGender = String(payload.sukupuoli || '').trim().toUpperCase();
+      const col = headers.indexOf('sukupuoli');
+      if (col !== -1) sheet.getRange(targetRowNum, col + 1).setValue(effGender);
+    }
+    if (payload.paino_kg !== undefined && payload.paino_kg !== '') {
+      const w = Number(String(payload.paino_kg).replace(',', '.'));
+      if (isNaN(w) || w < 20 || w > 250) {
+        return { ok: false, error: 'Painon tulee olla välillä 20–250 kg.' };
+      }
+      const col = headers.indexOf('paino_kg');
+      if (col !== -1) sheet.getRange(targetRowNum, col + 1).setValue(w);
+    }
+    if (effYear) {
+      const classCol = headers.indexOf('ikaluokka');
+      if (classCol !== -1) {
+        sheet.getRange(targetRowNum, classCol + 1).setValue(deriveAgeClass_(effYear, effGender, ''));
+      }
+    }
+
+    // 3. Profiilitekstit & nykyinen harjoitus + alkukysely valmis
+    const textMap = {
+      vahvuudet: payload.vahvuudet,
+      heikkoudet: payload.heikkoudet,
+      vammat_rajoitteet: payload.vammat_rajoitteet,
+      palautumisprofiili: payload.palautumisprofiili,
+      nykyinen_harjoitus: currentWorkout,
+      alkukysely_tila: 'Valmis'
+    };
+    Object.keys(textMap).forEach(function (field) {
+      const colIdx = headers.indexOf(field);
+      if (colIdx !== -1 && textMap[field] !== undefined) {
+        sheet.getRange(targetRowNum, colIdx + 1).setValue(sanitizeSheetText_(textMap[field]));
+      }
+    });
+
+    // 4. Valinnaiset 1RM-ennätykset -> Urheilijat + Ennatyshistoria
+    const maxes = payload.maxes && typeof payload.maxes === 'object' ? payload.maxes : {};
+    const prDate = String(
+      payload.pr_pvm || Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd')
+    ).trim();
+    const prEntries = [];
+    CONFIG.MAX_FIELDS.forEach(function (field) {
+      if (!Object.prototype.hasOwnProperty.call(maxes, field)) return;
+      const rawVal = maxes[field];
+      if (rawVal === '' || rawVal === null || rawVal === undefined) return;
+      const num = Number(String(rawVal).replace(',', '.'));
+      if (isNaN(num) || num <= 0 || num > 500) {
+        throw new Error('Virheellinen maksimiarvo kentässä ' + field);
+      }
+      const colIdx = headers.indexOf(field);
+      if (colIdx !== -1) {
+        sheet.getRange(targetRowNum, colIdx + 1).setValue(num);
+      }
+      prEntries.push({ liike: field, tulos_kg: num });
+    });
+
+    prEntries.forEach(function (item, idx) {
+      appendPrHistoryRow_({
+        athlete_id: myId,
+        liike: item.liike,
+        toistot: '1RM',
+        tulos_kg: item.tulos_kg,
+        pvm: prDate,
+        huomio: 'Alkukysely (lähtötaso)'
+      }, idx + 1);
+    });
+
+    const refreshedRow = findAthleteRowById_(myId);
+    return handleGetAthleteDashboard_(refreshedRow || user);
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /* ============================================================================

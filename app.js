@@ -57,8 +57,9 @@
     workouts: [],
     logs: [],
     prHistory: [],
+    groupPrograms: [],
     prFilter: 'all',
-    coachData: null, // { group, athletes, workouts, logs, pr_history }
+    coachData: null, // { group, athletes, workouts, logs, pr_history, programs }
     activeTab: 'workouts',
     selectedWorkoutId: null,
     barWeight: Number(localStorage.getItem(STORAGE_KEYS.BAR_WEIGHT) || 20),
@@ -73,11 +74,15 @@
     },
     calendarCursor: new Date(),
     coachSearch: '',
+    coachAddOpen: false,
+    lastCreatedInvite: null,
     coachPrFilterByAthlete: {},
     coachOpenPrDrawers: {},
     highlightedAthleteId: null,
     omaBuilderOpen: false,
     omaDraft: null,
+    onboardingStep: 1,
+    onboardingDraft: null,
     isLoading: false
   };
 
@@ -579,6 +584,87 @@
       return { ok: true, record: rec, user: stripPin(user), pr_history: prHistory };
     }
 
+    if (req.action === 'createAthlete') {
+      if (user.rooli !== 'coach') throw new Error('Vain valmentaja voi luoda uusia urheilijoita.');
+      const newId = String(req.new_athlete_id || '').trim().toLowerCase();
+      if (!newId || db.athletes.some((a) => a.athlete_id.toLowerCase() === newId)) {
+        throw new Error('Tunnus "' + newId + '" on jo käytössä tai virheellinen.');
+      }
+      const newAth = {
+        athlete_id: newId,
+        nimi: String(req.nimi || '').trim(),
+        ryhma: String(req.ryhma || user.ryhma || 'Masters').trim(),
+        rooli: 'athlete',
+        pin_koodi: String(req.temp_pin || '').trim(),
+        alkukysely_tila: 'Odottaa',
+        nykyinen_harjoitus: '',
+        aloitusharjoitus: String(req.aloitusharjoitus || '').trim()
+      };
+      db.athletes.push(newAth);
+      saveDemoDb(db);
+      return { ok: true, athlete: stripPin(newAth) };
+    }
+
+    if (req.action === 'resetAthletePin') {
+      if (user.rooli !== 'coach') throw new Error('Vain valmentaja voi nollata koodin.');
+      const tid = String(req.target_athlete_id || '').trim().toLowerCase();
+      const target = db.athletes.find((a) => a.athlete_id.toLowerCase() === tid);
+      if (!target) throw new Error('Urheilijaa ei löytynyt.');
+      target.pin_koodi = String(req.new_pin || '').trim();
+      saveDemoDb(db);
+      return { ok: true, athlete_id: tid };
+    }
+
+    if (req.action === 'completeOnboarding') {
+      if (String(req.new_pin || '').trim().length < 6) {
+        throw new Error('Uuden oman koodin tulee olla vähintään 6 merkkiä pitkä.');
+      }
+      user.pin_koodi = String(req.new_pin).trim();
+      if (req.syntymavuosi) user.syntymavuosi = Number(req.syntymavuosi);
+      if (req.sukupuoli) user.sukupuoli = String(req.sukupuoli).toUpperCase();
+      if (req.paino_kg) user.paino_kg = Number(String(req.paino_kg).replace(',', '.'));
+      if (user.syntymavuosi) user.ikaluokka = deriveAgeInfo(user.syntymavuosi, user.sukupuoli, '').ageClass;
+      user.nykyinen_harjoitus = String(req.nykyinen_harjoitus || '').trim();
+      user.vahvuudet = String(req.vahvuudet || '').trim();
+      user.heikkoudet = String(req.heikkoudet || '').trim();
+      user.vammat_rajoitteet = String(req.vammat_rajoitteet || '').trim();
+      user.palautumisprofiili = String(req.palautumisprofiili || '').trim();
+      user.alkukysely_tila = 'Valmis';
+      const maxes = req.maxes || {};
+      const prDate = String(req.pr_pvm || todayIso()).trim();
+      Object.keys(MAX_LABELS).forEach((k) => {
+        if (maxes[k] !== undefined && maxes[k] !== '') {
+          const n = Number(String(maxes[k]).replace(',', '.'));
+          if (!isNaN(n) && n > 0) {
+            user[k] = n;
+            db.pr_history.unshift({
+              pr_id: 'PR-' + Date.now() + '-' + k,
+              athlete_id: user.athlete_id,
+              liike: k,
+              toistot: '1RM',
+              tulos_kg: n,
+              pvm: prDate,
+              huomio: 'Alkukysely (lähtötaso)'
+            });
+          }
+        }
+      });
+      saveDemoDb(db);
+      return {
+        ok: true,
+        user: stripPin(user),
+        workouts: db.workouts.filter((w) => w.athlete_id === user.athlete_id && w.tila === 'Julkaistu'),
+        logs: db.logs.filter((l) => l.athlete_id === user.athlete_id),
+        pr_history: db.pr_history.filter((r) => r.athlete_id === user.athlete_id),
+        group_programs: [
+          { program_id: 'PRG-025', harjoitus_nimi: 'Harjoitus 25' },
+          { program_id: 'PRG-026', harjoitus_nimi: 'Harjoitus 26' },
+          { program_id: 'PRG-027', harjoitus_nimi: 'Harjoitus 27' },
+          { program_id: 'PRG-028', harjoitus_nimi: 'Harjoitus 28' }
+        ]
+      };
+    }
+
     if (req.action === 'getCoachDashboard') {
       if (user.rooli !== 'coach') {
         throw new Error('Valmentajanäkymä edellyttää coach-roolia.');
@@ -605,7 +691,13 @@
         athletes: athletes,
         workouts: workouts,
         logs: logs,
-        pr_history: prHistory
+        pr_history: prHistory,
+        programs: [
+          { program_id: 'PRG-025', ryhma: 'Masters', harjoitus_nimi: 'Harjoitus 25' },
+          { program_id: 'PRG-026', ryhma: 'Masters', harjoitus_nimi: 'Harjoitus 26' },
+          { program_id: 'PRG-027', ryhma: 'Masters', harjoitus_nimi: 'Harjoitus 27' },
+          { program_id: 'PRG-028', ryhma: 'Masters', harjoitus_nimi: 'Harjoitus 28' }
+        ]
       };
     }
 
@@ -745,6 +837,7 @@
       state.workouts = athleteRes.workouts || [];
       state.logs = athleteRes.logs || [];
       state.prHistory = athleteRes.pr_history || [];
+      state.groupPrograms = athleteRes.group_programs || [];
 
       if (state.user.rooli === 'coach') {
         const coachRes = await apiCall('getCoachDashboard');
@@ -799,6 +892,9 @@
       state.workouts = athleteRes.workouts || [];
       state.logs = athleteRes.logs || [];
       state.prHistory = athleteRes.pr_history || [];
+      state.groupPrograms = athleteRes.group_programs || [];
+      state.onboardingStep = 1;
+      state.onboardingDraft = null;
 
       if (state.user.rooli === 'coach') {
         const coachRes = await apiCall('getCoachDashboard');
@@ -845,6 +941,7 @@
       state.workouts = athleteRes.workouts || [];
       state.logs = athleteRes.logs || [];
       state.prHistory = athleteRes.pr_history || [];
+      state.groupPrograms = athleteRes.group_programs || [];
 
       if (state.user.rooli === 'coach') {
         state.coachData = await apiCall('getCoachDashboard');
@@ -878,7 +975,10 @@
     state.workouts = [];
     state.logs = [];
     state.prHistory = [];
+    state.groupPrograms = [];
     state.coachData = null;
+    state.onboardingStep = 1;
+    state.onboardingDraft = null;
     document.getElementById('login-pin').value = '';
     showLoginView();
     showToast('Olet kirjautunut ulos.');
@@ -887,6 +987,14 @@
   /* ==========================================================================
    * 4. NAVIGAATIO JA PÄÄRENDERÖINTI
    * ========================================================================== */
+
+  function needsOnboarding() {
+    return Boolean(
+      state.user &&
+      state.user.rooli !== 'coach' &&
+      String(state.user.alkukysely_tila || '').trim().toLowerCase() === 'odottaa'
+    );
+  }
 
   function getTabsForCurrentUser() {
     if (state.user && state.user.rooli === 'coach') {
@@ -911,6 +1019,22 @@
     document.getElementById('topbar-user-meta').textContent =
       state.user.nimi + ' · ' + state.user.ryhma + ' (' + roleLabel + ')';
 
+    const desktopNav = document.getElementById('desktop-nav');
+    const mobileNav = document.getElementById('mobile-nav');
+
+    if (needsOnboarding()) {
+      desktopNav.classList.add('hidden');
+      mobileNav.classList.add('hidden');
+      ['workouts', 'history', 'profile', 'coach-overview', 'coach-athletes'].forEach((id) => {
+        const el = document.getElementById('panel-' + id);
+        if (el) el.classList.toggle('is-active', id === 'workouts');
+      });
+      renderOnboardingPanel();
+      return;
+    }
+
+    desktopNav.classList.remove('hidden');
+    mobileNav.classList.remove('hidden');
     renderNavigation();
     renderActivePanel();
   }
@@ -2992,6 +3116,43 @@
         '<div class="kpi-card ' + (flaggedLogs.length ? 'has-alerts' : '') + '"><div class="kpi-label">Huomioitavat</div><div class="kpi-value">' + flaggedLogs.length + '</div></div>' +
       '</div>';
 
+    // Uusien urheilijoiden alkukyselyt ja ohjelmointia odottavat
+    const pendingOnboarding = athletes.filter((a) => String(a.alkukysely_tila || '').toLowerCase() === 'odottaa');
+    const readyForProgram = athletes.filter((a) => {
+      const done = String(a.alkukysely_tila || '').toLowerCase() === 'valmis';
+      const hasWorkouts = workouts.some((w) => w.athlete_id === a.athlete_id);
+      return done && !hasWorkouts;
+    });
+    if (pendingOnboarding.length || readyForProgram.length) {
+      html += '<section class="card"><h3 style="font-size:1.5rem;margin-bottom:8px;">Uudet urheilijat & alkukyselyt</h3>';
+      readyForProgram.forEach((ath) => {
+        html +=
+          '<div class="activity-row">' +
+            '<div>' +
+              '<strong>' + escapeHtml(ath.nimi) + '</strong> ' +
+              '<span class="badge badge-green">Alkukysely valmis · odottaa ohjelmaa</span>' +
+              '<div class="muted small" style="margin-top:2px;">' +
+                (ath.nykyinen_harjoitus ? 'Ilmoitettu tilanne: ' + escapeHtml(ath.nykyinen_harjoitus) : '') +
+                (ath.aloitusharjoitus ? ' · Valmentajan aloitus: ' + escapeHtml(ath.aloitusharjoitus) : '') +
+              '</div>' +
+            '</div>' +
+            '<button type="button" class="btn btn-secondary btn-sm" data-jump-athlete="' + escapeHtml(ath.athlete_id) + '">Avaa tiedot →</button>' +
+          '</div>';
+      });
+      pendingOnboarding.forEach((ath) => {
+        html +=
+          '<div class="activity-row">' +
+            '<div>' +
+              '<strong>' + escapeHtml(ath.nimi) + '</strong> ' +
+              '<span class="badge badge-gold">Alkukysely kesken</span>' +
+              (ath.aloitusharjoitus ? '<div class="muted small" style="margin-top:2px;">Aloitusharjoitus asetettu: ' + escapeHtml(ath.aloitusharjoitus) + '</div>' : '') +
+            '</div>' +
+            '<button type="button" class="btn btn-secondary btn-sm" data-jump-athlete="' + escapeHtml(ath.athlete_id) + '">Avaa →</button>' +
+          '</div>';
+      });
+      html += '</section>';
+    }
+
     // Poikkeamien nosto esiin
     html += '<section class="card"><h3 style="font-size:1.5rem;margin-bottom:10px;">Poikkeamat ja huomiot</h3>';
     if (!flaggedLogs.length) {
@@ -3101,11 +3262,99 @@
       return hay.includes(q);
     });
 
+    const programs = data.programs || [];
+    const defaultGroup = String(data.group || 'Masters').split(',')[0].trim() || 'Masters';
+    const suggestedTempPin = generateRandomPin6();
+
+    const programOptionsHtml = (selectedVal) => {
+      let opts = '<option value="">Ei asetettu (kysytään urheilijalta alkukyselyssä)</option>';
+      programs.forEach((p) => {
+        const label = p.harjoitus_nimi || p.program_id;
+        const sel = selectedVal && selectedVal === label ? ' selected' : '';
+        opts += '<option value="' + escapeHtml(label) + '"' + sel + '>' + escapeHtml(label) + '</option>';
+      });
+      if (selectedVal && !programs.some((p) => (p.harjoitus_nimi || p.program_id) === selectedVal)) {
+        opts += '<option value="' + escapeHtml(selectedVal) + '" selected>' + escapeHtml(selectedVal) + '</option>';
+      }
+      return opts;
+    };
+
+    let inviteHtml = '';
+    if (state.lastCreatedInvite) {
+      const inv = state.lastCreatedInvite;
+      const appUrl = window.location.origin + window.location.pathname;
+      const inviteText =
+        'Hei ' + inv.nimi + '!\n\n' +
+        (inv.isReset
+          ? 'TAK-treenari -koodisi on nollattu. Uusi kirjautumiskoodisi:\n'
+          : 'Sinulle on luotu tunnus Turun Atleettiklubin TAK-treenari -sovellukseen:\n') +
+        'Osoite: ' + appUrl + '\n' +
+        'Tunnus: ' + inv.athlete_id + '\n' +
+        'Koodi: ' + inv.pin + '\n\n' +
+        (inv.isReset
+          ? 'Kirjaudu sisään tällä koodilla.'
+          : 'Kirjaudu sisään, vaihda ensimmäisellä kerralla oma koodi ja täytä lyhyt alkukysely (ennätykset, vahvuudet ja missä harjoituksessa menet).');
+
+      inviteHtml =
+        '<section class="invite-box">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+            '<strong>' + (inv.isReset ? 'Uusi koodi luotu: ' : 'Uusi urheilija lisätty: ') + escapeHtml(inv.nimi) + '</strong>' +
+            '<button type="button" id="close-invite-btn" class="btn btn-secondary btn-sm">Sulje</button>' +
+          '</div>' +
+          '<pre id="coach-invite-text">' + escapeHtml(inviteText) + '</pre>' +
+          '<button type="button" id="copy-invite-btn" class="btn btn-primary btn-sm">Kopioi kutsuviesti (WhatsApp / sähköposti)</button>' +
+        '</section>';
+    }
+
+    let addFormHtml = '';
+    if (state.coachAddOpen) {
+      addFormHtml =
+        '<section class="card coach-add-card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">' +
+            '<h3 style="font-size:1.4rem;">Lisää uusi urheilija</h3>' +
+            '<button type="button" id="cancel-add-athlete-btn" class="btn btn-secondary btn-sm">Sulje</button>' +
+          '</div>' +
+          '<form id="coach-create-athlete-form">' +
+            '<div class="maxes-grid">' +
+              '<div class="field" style="margin-bottom:0;">' +
+                '<label for="new-ath-name">Nimi *</label>' +
+                '<input id="new-ath-name" name="nimi" type="text" placeholder="esim. Maija Meikäläinen" required>' +
+              '</div>' +
+              '<div class="field" style="margin-bottom:0;">' +
+                '<label for="new-ath-id">Käyttäjätunnus (athlete_id) *</label>' +
+                '<input id="new-ath-id" name="new_athlete_id" type="text" placeholder="esim. maija" pattern="[a-zA-Z0-9_\\-]{2,32}" required>' +
+              '</div>' +
+              '<div class="field" style="margin-bottom:0;">' +
+                '<label for="new-ath-group">Ryhmä *</label>' +
+                '<input id="new-ath-group" name="ryhma" type="text" value="' + escapeHtml(defaultGroup) + '" required>' +
+              '</div>' +
+              '<div class="field" style="margin-bottom:0;">' +
+                '<label for="new-ath-pin">Alustava koodi (min 6 merkkiä) *</label>' +
+                '<input id="new-ath-pin" name="temp_pin" type="text" minlength="6" class="tabular" value="' + escapeHtml(suggestedTempPin) + '" required>' +
+              '</div>' +
+            '</div>' +
+            '<div class="field" style="margin-top:10px;">' +
+              '<label for="new-ath-start">Aloitusharjoitus (valinnainen – täysin uudelle urheilijalle)</label>' +
+              '<select id="new-ath-start" name="aloitusharjoitus">' +
+                programOptionsHtml('') +
+              '</select>' +
+            '</div>' +
+            '<p class="muted small" style="margin-bottom:10px;">Urheilija joutuu vaihtamaan oman koodin ja täyttämään alkukyselyn ensimmäisellä kirjautumisella.</p>' +
+            '<button id="create-athlete-submit-btn" type="submit" class="btn btn-primary">Luo tunnus & kutsuviesti</button>' +
+          '</form>' +
+        '</section>';
+    }
+
     let html =
       '<div class="section-header">' +
         '<div><h2>Urheilijalistaus · ' + escapeHtml(data.group || 'TAK') + '</h2>' +
         '<p class="muted small">Maksimit, vahvuudet, rajoitteet sekä viimeisimmät treenilokit.</p></div>' +
+        '<button type="button" id="toggle-add-athlete-btn" class="btn btn-primary btn-sm">' +
+          (state.coachAddOpen ? 'Sulje lomake' : '+ Lisää uusi urheilija') +
+        '</button>' +
       '</div>' +
+      inviteHtml +
+      addFormHtml +
       '<div class="field">' +
         '<input id="coach-athlete-search" type="search" placeholder="Hae urheilijaa, vammaa tai vahvuutta…" value="' + escapeHtml(state.coachSearch) + '">' +
       '</div>';
@@ -3162,6 +3411,7 @@
 
         const athAge = deriveAgeInfo(ath.syntymavuosi, ath.sukupuoli, ath.ikaluokka);
         const safeId = escapeHtml(ath.athlete_id);
+        const isPendingOnboarding = String(ath.alkukysely_tila || '').toLowerCase() === 'odottaa';
 
         html +=
           '<article class="card athlete-card" id="athlete-card-' + safeId + '" style="' + (isHighlighted ? 'border:2px solid var(--tak-crimson);' : '') + '">' +
@@ -3170,10 +3420,18 @@
                 '<h3 style="font-size:1.6rem;">' + escapeHtml(ath.nimi) + '</h3>' +
                 '<div class="metric-strip tabular" style="margin-top:4px;margin-bottom:0;">' +
                   '<span class="badge badge-navy">' + escapeHtml(ath.ryhma) + '</span>' +
+                  (isPendingOnboarding ? '<span class="badge badge-gold">Alkukysely kesken</span>' : '') +
                   (athAge.ageClass ? '<span class="badge badge-blue">' + escapeHtml(athAge.ageClass) + (athAge.age ? ' · ' + athAge.age + ' v' : '') + '</span>' : '') +
                   (ath.paino_kg ? '<span class="badge badge-green">' + escapeHtml(String(ath.paino_kg)) + ' kg</span>' : '') +
                   '<span class="badge badge-neutral">' + safeId + '</span>' +
                 '</div>' +
+                ((ath.nykyinen_harjoitus || ath.aloitusharjoitus)
+                  ? '<div class="muted small" style="margin-top:6px;">' +
+                      (ath.nykyinen_harjoitus ? '<strong>Tilanne:</strong> ' + escapeHtml(ath.nykyinen_harjoitus) : '') +
+                      (ath.nykyinen_harjoitus && ath.aloitusharjoitus ? ' · ' : '') +
+                      (ath.aloitusharjoitus ? '<strong>Valmentajan aloitus:</strong> ' + escapeHtml(ath.aloitusharjoitus) : '') +
+                    '</div>'
+                  : '') +
               '</div>' +
               '<div class="badge badge-navy tabular" style="font-size:0.9rem;padding:6px 12px;">Yhteistulos ' + (total > 0 ? total + ' kg' : '–') + '</div>' +
             '</div>' +
@@ -3188,7 +3446,7 @@
             '</div>' +
 
             '<details class="athlete-details-drawer">' +
-              '<summary>Muokkaa profiilia & Gemini-ohjeistusta</summary>' +
+              '<summary>Muokkaa profiilia, aloitusharjoitusta & koodia</summary>' +
               '<form class="coach-profile-form" data-coach-edit-athlete="' + safeId + '" style="margin-top:10px;">' +
                 '<div class="maxes-grid">' +
                   '<div class="field" style="margin-bottom:0;">' +
@@ -3208,14 +3466,21 @@
                     '<input name="paino_kg" type="number" min="20" max="250" step="0.1" class="tabular" value="' + escapeHtml(String(ath.paino_kg || '')) + '">' +
                   '</div>' +
                 '</div>' +
+                '<div class="field" style="margin-top:10px;margin-bottom:0;">' +
+                  '<label>Aloitusharjoitus (valmentajan valinta)</label>' +
+                  '<select name="aloitusharjoitus">' +
+                    programOptionsHtml(ath.aloitusharjoitus || '') +
+                  '</select>' +
+                '</div>' +
                 '<div class="profile-notes-grid" style="margin-top:10px;">' +
                   '<div class="field" style="margin-bottom:0;"><label>Vahvuudet</label><textarea name="vahvuudet">' + escapeHtml(ath.vahvuudet || '') + '</textarea></div>' +
                   '<div class="field" style="margin-bottom:0;"><label>Heikkoudet</label><textarea name="heikkoudet">' + escapeHtml(ath.heikkoudet || '') + '</textarea></div>' +
                   '<div class="field" style="margin-bottom:0;"><label>Vammat / rajoitteet</label><textarea name="vammat_rajoitteet">' + escapeHtml(ath.vammat_rajoitteet || '') + '</textarea></div>' +
                   '<div class="field" style="margin-bottom:0;"><label>Palautumisprofiili & AI-ohjeistus</label><textarea name="palautumisprofiili">' + escapeHtml(ath.palautumisprofiili || '') + '</textarea></div>' +
                 '</div>' +
-                '<div style="margin-top:10px;">' +
+                '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;">' +
                   '<button type="submit" class="btn btn-primary btn-sm">Tallenna urheilijan profiili</button>' +
+                  '<button type="button" class="btn btn-secondary btn-sm" data-reset-pin-athlete="' + safeId + '" data-reset-pin-name="' + escapeHtml(ath.nimi) + '">Nollaa kirjautumiskoodi</button>' +
                 '</div>' +
               '</form>' +
             '</details>' +
@@ -3239,6 +3504,128 @@
     }
 
     container.innerHTML = html;
+
+    // Uuden urheilijan lisäyslomakkeen avaus / sulkeminen
+    const toggleAddBtn = document.getElementById('toggle-add-athlete-btn');
+    if (toggleAddBtn) {
+      toggleAddBtn.addEventListener('click', () => {
+        state.coachAddOpen = !state.coachAddOpen;
+        renderCoachAthletesPanel();
+      });
+    }
+    const cancelAddBtn = document.getElementById('cancel-add-athlete-btn');
+    if (cancelAddBtn) {
+      cancelAddBtn.addEventListener('click', () => {
+        state.coachAddOpen = false;
+        renderCoachAthletesPanel();
+      });
+    }
+
+    // Automaattinen athlete_id-ehdotus nimestä
+    const nameInput = document.getElementById('new-ath-name');
+    const idInput = document.getElementById('new-ath-id');
+    if (nameInput && idInput) {
+      let idTouched = false;
+      idInput.addEventListener('input', () => { idTouched = true; });
+      nameInput.addEventListener('input', () => {
+        if (!idTouched) {
+          idInput.value = slugifyAthleteId(nameInput.value);
+        }
+      });
+    }
+
+    const createForm = document.getElementById('coach-create-athlete-form');
+    if (createForm) {
+      createForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const btn = document.getElementById('create-athlete-submit-btn');
+        btn.disabled = true;
+        btn.textContent = 'Luodaan…';
+
+        const fd = new FormData(createForm);
+        const nimi = String(fd.get('nimi') || '').trim();
+        const newId = String(fd.get('new_athlete_id') || '').trim().toLowerCase();
+        const ryhma = String(fd.get('ryhma') || '').trim();
+        const tempPin = String(fd.get('temp_pin') || '').trim();
+        const startWorkout = String(fd.get('aloitusharjoitus') || '').trim();
+
+        try {
+          await apiCall('createAthlete', {
+            nimi: nimi,
+            new_athlete_id: newId,
+            ryhma: ryhma,
+            temp_pin: tempPin,
+            aloitusharjoitus: startWorkout
+          });
+          state.lastCreatedInvite = {
+            nimi: nimi,
+            athlete_id: newId,
+            pin: tempPin,
+            isReset: false
+          };
+          state.coachAddOpen = false;
+          state.coachData = await apiCall('getCoachDashboard');
+          renderCoachAthletesPanel();
+          showToast('Urheilija ' + nimi + ' lisätty! Kopioi kutsuviesti alta.', 'success');
+        } catch (err) {
+          showToast(err.message || 'Urheilijan luonti epäonnistui.', 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Luo tunnus & kutsuviesti';
+        }
+      });
+    }
+
+    const copyInviteBtn = document.getElementById('copy-invite-btn');
+    if (copyInviteBtn) {
+      copyInviteBtn.addEventListener('click', () => {
+        const pre = document.getElementById('coach-invite-text');
+        const txt = pre ? pre.textContent : '';
+        if (navigator.clipboard && txt) {
+          navigator.clipboard.writeText(txt).then(
+            () => showToast('Kutsuviesti kopioitu leikepöydälle!', 'success'),
+            () => showToast('Kopioi viesti yllä olevasta laatikosta.', 'error')
+          );
+        }
+      });
+    }
+
+    const closeInviteBtn = document.getElementById('close-invite-btn');
+    if (closeInviteBtn) {
+      closeInviteBtn.addEventListener('click', () => {
+        state.lastCreatedInvite = null;
+        renderCoachAthletesPanel();
+      });
+    }
+
+    // Kirjautumiskoodin nollaus
+    container.querySelectorAll('[data-reset-pin-athlete]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const targetId = btn.getAttribute('data-reset-pin-athlete');
+        const targetName = btn.getAttribute('data-reset-pin-name') || targetId;
+        if (!window.confirm('Luodaanko urheilijalle ' + targetName + ' uusi satunnainen 6-merkkinen kirjautumiskoodi?')) {
+          return;
+        }
+        const newPin = generateRandomPin6();
+        btn.disabled = true;
+        try {
+          await apiCall('resetAthletePin', { target_athlete_id: targetId, new_pin: newPin });
+          state.lastCreatedInvite = {
+            nimi: targetName,
+            athlete_id: targetId,
+            pin: newPin,
+            isReset: true
+          };
+          renderCoachAthletesPanel();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          showToast('Uusi koodi luotu urheilijalle ' + targetName + '!', 'success');
+        } catch (err) {
+          showToast(err.message || 'Koodin nollaus epäonnistui.', 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
 
     // Ennätyshistorian avoinnaolon muisti ja suodatinpillerit urheilijakohtaisesti
     container.querySelectorAll('details[data-coach-pr-drawer]').forEach((drawer) => {
@@ -3272,6 +3659,7 @@
           syntymavuosi: String(fd.get('syntymavuosi') || '').trim(),
           sukupuoli: String(fd.get('sukupuoli') || '').trim(),
           paino_kg: String(fd.get('paino_kg') || '').trim(),
+          aloitusharjoitus: String(fd.get('aloitusharjoitus') || '').trim(),
           vahvuudet: String(fd.get('vahvuudet') || '').trim(),
           heikkoudet: String(fd.get('heikkoudet') || '').trim(),
           vammat_rajoitteet: String(fd.get('vammat_rajoitteet') || '').trim(),
@@ -3471,6 +3859,358 @@
       : '<p class="muted small" style="padding:10px 0;">Ei ennätyksiä tällä suodattimella.</p>';
 
     return filterHtml + progressionHtml + rowsHtml;
+  }
+
+  /* ==========================================================================
+   * 9B. URHEILIJAN PAKOLLINEN ALKUKYSELY (3 VAIHETTA)
+   * ========================================================================== */
+
+  function getOnboardingDraft() {
+    if (!state.onboardingDraft) {
+      const u = state.user || {};
+      state.onboardingDraft = {
+        new_pin: '',
+        new_pin_confirm: '',
+        syntymavuosi: u.syntymavuosi || '',
+        sukupuoli: u.sukupuoli || '',
+        paino_kg: u.paino_kg || '',
+        progress_mode: 'none', // 'none' | 'existing'
+        selected_program: '',
+        custom_program: '',
+        pr_pvm: todayIso(),
+        maxes: {},
+        vahvuudet: u.vahvuudet || '',
+        heikkoudet: u.heikkoudet || '',
+        vammat_rajoitteet: u.vammat_rajoitteet || '',
+        palautumisprofiili: u.palautumisprofiili || ''
+      };
+    }
+    return state.onboardingDraft;
+  }
+
+  function renderOnboardingPanel() {
+    const container = document.getElementById('panel-workouts');
+    const user = state.user || {};
+    const draft = getOnboardingDraft();
+    const step = state.onboardingStep || 1;
+    const programs = state.groupPrograms || [];
+
+    const stepPill = (n, label) => {
+      const cls = step === n ? 'is-active' : (step > n ? 'is-done' : '');
+      return '<div class="onboarding-step-pill ' + cls + '">' + n + '. ' + escapeHtml(label) + '</div>';
+    };
+
+    let bodyHtml = '';
+
+    if (step === 1) {
+      const progOptions = programs
+        .map((p) => {
+          const lbl = p.harjoitus_nimi || p.program_id;
+          const sel = draft.selected_program === lbl ? ' selected' : '';
+          return '<option value="' + escapeHtml(lbl) + '"' + sel + '>' + escapeHtml(lbl) + '</option>';
+        })
+        .join('');
+
+      bodyHtml =
+        '<h3 style="font-size:1.45rem;margin-bottom:4px;">1. Aseta oma koodi & harjoitustilanne</h3>' +
+        '<p class="muted small" style="margin-bottom:14px;">Vaihda ensin valmentajan antama alustava koodi omaksesi ja kerro perustietosi sekä missä harjoituksessa menet.</p>' +
+        (user.aloitusharjoitus
+          ? '<div class="oma-advice-item is-tip" style="margin-bottom:14px;"><strong>Valmentajan aloitussuositus:</strong> ' + escapeHtml(user.aloitusharjoitus) + '</div>'
+          : '') +
+        '<div class="maxes-grid">' +
+          '<div class="field" style="margin-bottom:0;">' +
+            '<label for="ob-new-pin">Uusi oma koodi / salasana (min 6 merkkiä) *</label>' +
+            '<input id="ob-new-pin" type="password" minlength="6" autocomplete="new-password" placeholder="Vähintään 6 merkkiä" value="' + escapeHtml(draft.new_pin) + '" required>' +
+          '</div>' +
+          '<div class="field" style="margin-bottom:0;">' +
+            '<label for="ob-new-pin-confirm">Vahvista uusi koodi *</label>' +
+            '<input id="ob-new-pin-confirm" type="password" minlength="6" autocomplete="new-password" placeholder="Kirjoita sama koodi uudelleen" value="' + escapeHtml(draft.new_pin_confirm) + '" required>' +
+          '</div>' +
+        '</div>' +
+        '<div class="maxes-grid" style="margin-top:12px;">' +
+          '<div class="field" style="margin-bottom:0;">' +
+            '<label for="ob-birth-year">Syntymävuosi</label>' +
+            '<input id="ob-birth-year" type="number" min="1920" max="2025" placeholder="esim. 1985" class="tabular" value="' + escapeHtml(String(draft.syntymavuosi || '')) + '">' +
+          '</div>' +
+          '<div class="field" style="margin-bottom:0;">' +
+            '<label for="ob-gender">Sarja (M/N)</label>' +
+            '<select id="ob-gender">' +
+              '<option value="" ' + (!draft.sukupuoli ? 'selected' : '') + '>Valitse…</option>' +
+              '<option value="M" ' + (draft.sukupuoli === 'M' ? 'selected' : '') + '>Mies (M)</option>' +
+              '<option value="N" ' + (draft.sukupuoli === 'N' ? 'selected' : '') + '>Nainen (N)</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="field" style="margin-bottom:0;">' +
+            '<label for="ob-bodyweight">Kehonpaino (kg)</label>' +
+            '<input id="ob-bodyweight" type="number" min="20" max="250" step="0.1" placeholder="esim. 82" class="tabular" value="' + escapeHtml(String(draft.paino_kg || '')) + '">' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="field" style="margin-top:16px;">' +
+          '<label>Missä ohjelman harjoituksessa menet nyt? *</label>' +
+          '<div class="onboarding-choice-grid">' +
+            '<label class="onboarding-choice-card ' + (draft.progress_mode === 'none' ? 'is-selected' : '') + '">' +
+              '<input type="radio" name="ob-progress-mode" value="none" ' + (draft.progress_mode === 'none' ? 'checked' : '') + '>' +
+              '<div>' +
+                '<strong>En ole vielä tehnyt ohjelman harjoituksia</strong>' +
+                '<div class="muted small">Aloitan alusta tai valmentajan valitsemasta kohdasta.</div>' +
+              '</div>' +
+            '</label>' +
+            '<label class="onboarding-choice-card ' + (draft.progress_mode === 'existing' ? 'is-selected' : '') + '">' +
+              '<input type="radio" name="ob-progress-mode" value="existing" ' + (draft.progress_mode === 'existing' ? 'checked' : '') + '>' +
+              '<div>' +
+                '<strong>Olen jo tehnyt ryhmän harjoituksia</strong>' +
+                '<div class="muted small">Kerro mikä harjoitus on tehty viimeksi, jotta jatketaan oikeasta kohdasta.</div>' +
+              '</div>' +
+            '</label>' +
+          '</div>' +
+        '</div>' +
+
+        '<div id="ob-existing-wrap" class="' + (draft.progress_mode === 'existing' ? '' : 'hidden') + '" style="margin-top:10px;padding:12px;background:var(--bg-inset);border-radius:var(--radius-sm);">' +
+          (programs.length
+            ? '<div class="field" style="margin-bottom:8px;">' +
+                '<label for="ob-program-select">Viimeksi tehty harjoitus listalta</label>' +
+                '<select id="ob-program-select">' +
+                  '<option value="">Valitse harjoitus…</option>' +
+                  progOptions +
+                '</select>' +
+              '</div>'
+            : '') +
+          '<div class="field" style="margin-bottom:0;">' +
+            '<label for="ob-program-custom">Tai kirjoita harjoituksen numero / nimi (jos ei listalla)</label>' +
+            '<input id="ob-program-custom" type="text" placeholder="esim. Harjoitus 24" value="' + escapeHtml(draft.custom_program || '') + '">' +
+          '</div>' +
+        '</div>' +
+
+        '<div class="onboarding-nav-row">' +
+          '<span></span>' +
+          '<button type="button" id="ob-next-1" class="btn btn-primary">Seuraava: Ennätykset →</button>' +
+        '</div>';
+    } else if (step === 2) {
+      const maxInputs = Object.keys(MAX_LABELS)
+        .map((field) => {
+          const val = draft.maxes[field] !== undefined ? draft.maxes[field] : '';
+          return (
+            '<div class="field" style="margin-bottom:0;">' +
+              '<label for="ob-max-' + field + '">' + escapeHtml(MAX_LABELS[field]) + ' (kg)</label>' +
+              '<input id="ob-max-' + field + '" data-ob-max="' + field + '" type="number" step="0.5" min="0" max="500" class="tabular" placeholder="–" value="' + escapeHtml(String(val)) + '">' +
+            '</div>'
+          );
+        })
+        .join('');
+
+      bodyHtml =
+        '<h3 style="font-size:1.45rem;margin-bottom:4px;">2. Nykyiset ennätykset (1RM)</h3>' +
+        '<p class="muted small" style="margin-bottom:12px;">Syötä ne maksimit jotka tiedät – muut voit jättää tyhjäksi ja päivittää myöhemmin Profiilista. Näitä käytetään harjoituspainojen laskentaan.</p>' +
+        '<div class="field" style="max-width:240px;">' +
+          '<label for="ob-pr-date">Ennätysten päivämäärä (arvio)</label>' +
+          '<input id="ob-pr-date" type="date" value="' + escapeHtml(draft.pr_pvm || todayIso()) + '">' +
+        '</div>' +
+        '<div class="maxes-grid">' + maxInputs + '</div>' +
+        '<div class="onboarding-nav-row">' +
+          '<button type="button" id="ob-prev-2" class="btn btn-secondary">← Takaisin</button>' +
+          '<button type="button" id="ob-next-2" class="btn btn-primary">Seuraava: Vahvuudet & haasteet →</button>' +
+        '</div>';
+    } else {
+      bodyHtml =
+        '<h3 style="font-size:1.45rem;margin-bottom:4px;">3. Vahvuudet, haasteet & palautuminen</h3>' +
+        '<p class="muted small" style="margin-bottom:14px;">Nämä tiedot auttavat valmentajaa ja tekoälyä mukauttamaan harjoitusohjelman juuri sinulle sopivaksi.</p>' +
+        '<div class="field">' +
+          '<label for="ob-strengths">Vahvuudet</label>' +
+          '<textarea id="ob-strengths" rows="2" placeholder="esim. Vahvat jalat / kyykyt, hyvä liikkuvuus, nopeus">' + escapeHtml(draft.vahvuudet) + '</textarea>' +
+        '</div>' +
+        '<div class="field">' +
+          '<label for="ob-weaknesses">Haasteet ja kehityskohteet</label>' +
+          '<textarea id="ob-weaknesses" rows="2" placeholder="esim. Tempauksen allemeno, työntösuunta, yläselän pito, pään päälle vakaus">' + escapeHtml(draft.heikkoudet) + '</textarea>' +
+        '</div>' +
+        '<div class="field">' +
+          '<label for="ob-injuries">Vammat ja rajoitteet</label>' +
+          '<textarea id="ob-injuries" rows="2" placeholder="esim. Oikea olkapää arka punnerruksissa, polvet vaativat hyvän lämmittelyn (tai: Ei rajoitteita)">' + escapeHtml(draft.vammat_rajoitteet) + '</textarea>' +
+        '</div>' +
+        '<div class="field">' +
+          '<label for="ob-recovery">Palautuminen & treenirytmi</label>' +
+          '<textarea id="ob-recovery" rows="3" placeholder="esim. Treenaan 3 krt/vko. Palaudun hitaammin kovista sarjoista, viimeinen kova kolmonen menee usein heikoksi.">' + escapeHtml(draft.palautumisprofiili) + '</textarea>' +
+        '</div>' +
+        '<div class="onboarding-nav-row">' +
+          '<button type="button" id="ob-prev-3" class="btn btn-secondary">← Takaisin</button>' +
+          '<button type="button" id="ob-finish-btn" class="btn btn-primary">Tallenna & aloita harjoittelu</button>' +
+        '</div>';
+    }
+
+    container.innerHTML =
+      '<div class="onboarding-wrap">' +
+        '<div class="section-header">' +
+          '<div>' +
+            '<h2>Tervetuloa TAK-treenariin, ' + escapeHtml(user.nimi || '') + '!</h2>' +
+            '<p class="muted small">Täytä tämä lyhyt alkukysely kerran ennen harjoittelun aloitusta.</p>' +
+          '</div>' +
+        '</div>' +
+        '<div class="onboarding-steps">' +
+          stepPill(1, 'Koodi & tilanne') +
+          stepPill(2, 'Ennätykset') +
+          stepPill(3, 'Profiili') +
+        '</div>' +
+        '<section class="card">' + bodyHtml + '</section>' +
+      '</div>';
+
+    // Vaiheen 1 tapahtumat
+    if (step === 1) {
+      container.querySelectorAll('input[name="ob-progress-mode"]').forEach((radio) => {
+        radio.addEventListener('change', () => {
+          syncStep1Draft();
+          draft.progress_mode = radio.value;
+          renderOnboardingPanel();
+        });
+      });
+
+      const next1 = document.getElementById('ob-next-1');
+      if (next1) {
+        next1.addEventListener('click', () => {
+          syncStep1Draft();
+          if (draft.new_pin.length < 6) {
+            showToast('Aseta vähintään 6 merkkiä pitkä oma koodi.', 'error');
+            return;
+          }
+          if (draft.new_pin !== draft.new_pin_confirm) {
+            showToast('Koodit eivät täsmää. Tarkista molemmat kentät.', 'error');
+            return;
+          }
+          if (draft.progress_mode === 'existing' && !draft.selected_program && !draft.custom_program) {
+            showToast('Valitse viimeksi tehty harjoitus listalta tai kirjoita se kenttään.', 'error');
+            return;
+          }
+          state.onboardingStep = 2;
+          renderOnboardingPanel();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+      }
+    }
+
+    // Vaiheen 2 tapahtumat
+    if (step === 2) {
+      document.getElementById('ob-prev-2').addEventListener('click', () => {
+        syncStep2Draft();
+        state.onboardingStep = 1;
+        renderOnboardingPanel();
+      });
+      document.getElementById('ob-next-2').addEventListener('click', () => {
+        syncStep2Draft();
+        state.onboardingStep = 3;
+        renderOnboardingPanel();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
+
+    // Vaiheen 3 tapahtumat
+    if (step === 3) {
+      document.getElementById('ob-prev-3').addEventListener('click', () => {
+        syncStep3Draft();
+        state.onboardingStep = 2;
+        renderOnboardingPanel();
+      });
+
+      const finishBtn = document.getElementById('ob-finish-btn');
+      finishBtn.addEventListener('click', async () => {
+        syncStep3Draft();
+        const currentWorkoutText = draft.progress_mode === 'none'
+          ? 'Ei vielä tehtyjä harjoituksia'
+          : ('Viimeksi tehty: ' + (draft.custom_program || draft.selected_program));
+
+        finishBtn.disabled = true;
+        finishBtn.textContent = 'Tallennetaan…';
+
+        try {
+          const res = await apiCall('completeOnboarding', {
+            new_pin: draft.new_pin,
+            syntymavuosi: draft.syntymavuosi,
+            sukupuoli: draft.sukupuoli,
+            paino_kg: draft.paino_kg,
+            nykyinen_harjoitus: currentWorkoutText,
+            pr_pvm: draft.pr_pvm,
+            maxes: draft.maxes,
+            vahvuudet: draft.vahvuudet,
+            heikkoudet: draft.heikkoudet,
+            vammat_rajoitteet: draft.vammat_rajoitteet,
+            palautumisprofiili: draft.palautumisprofiili
+          });
+
+          state.user = res.user;
+          state.workouts = res.workouts || [];
+          state.logs = res.logs || [];
+          state.prHistory = res.pr_history || [];
+          state.groupPrograms = res.group_programs || [];
+          state.onboardingDraft = null;
+          state.onboardingStep = 1;
+          state.activeTab = 'workouts';
+          state.selectedWorkoutId = state.workouts.length ? state.workouts[0].workout_id : null;
+
+          renderApp();
+          showToast('Alkukysely tallennettu! Tervetuloa treenaamaan.', 'success');
+        } catch (err) {
+          showToast(err.message || 'Tallennus epäonnistui.', 'error');
+        } finally {
+          finishBtn.disabled = false;
+          finishBtn.textContent = 'Tallenna & aloita harjoittelu';
+        }
+      });
+    }
+
+    function syncStep1Draft() {
+      const p1 = document.getElementById('ob-new-pin');
+      const p2 = document.getElementById('ob-new-pin-confirm');
+      const y = document.getElementById('ob-birth-year');
+      const g = document.getElementById('ob-gender');
+      const w = document.getElementById('ob-bodyweight');
+      const sel = document.getElementById('ob-program-select');
+      const cust = document.getElementById('ob-program-custom');
+      if (p1) draft.new_pin = p1.value.trim();
+      if (p2) draft.new_pin_confirm = p2.value.trim();
+      if (y) draft.syntymavuosi = y.value.trim();
+      if (g) draft.sukupuoli = g.value.trim();
+      if (w) draft.paino_kg = w.value.trim();
+      if (sel) draft.selected_program = sel.value.trim();
+      if (cust) draft.custom_program = cust.value.trim();
+    }
+
+    function syncStep2Draft() {
+      const d = document.getElementById('ob-pr-date');
+      if (d) draft.pr_pvm = d.value || todayIso();
+      container.querySelectorAll('[data-ob-max]').forEach((inp) => {
+        const key = inp.getAttribute('data-ob-max');
+        draft.maxes[key] = inp.value.trim();
+      });
+    }
+
+    function syncStep3Draft() {
+      const s = document.getElementById('ob-strengths');
+      const w = document.getElementById('ob-weaknesses');
+      const i = document.getElementById('ob-injuries');
+      const r = document.getElementById('ob-recovery');
+      if (s) draft.vahvuudet = s.value.trim();
+      if (w) draft.heikkoudet = w.value.trim();
+      if (i) draft.vammat_rajoitteet = i.value.trim();
+      if (r) draft.palautumisprofiili = r.value.trim();
+    }
+  }
+
+  function generateRandomPin6() {
+    if (window.crypto && window.crypto.getRandomValues) {
+      const buf = new Uint32Array(1);
+      window.crypto.getRandomValues(buf);
+      return String(100000 + (buf[0] % 900000));
+    }
+    return String(Math.floor(100000 + Math.random() * 900000));
+  }
+
+  function slugifyAthleteId(name) {
+    return String(name || '')
+      .toLowerCase()
+      .replace(/ä/g, 'a')
+      .replace(/ö/g, 'o')
+      .replace(/å/g, 'a')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 24);
   }
 
   /* ==========================================================================

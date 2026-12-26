@@ -2019,3 +2019,106 @@ code {
     align-items: flex-end;
   }
 }
+
+/* ==========================================================================
+ * UUDEN URHEILIJAN LISÄYS & ALKUKYSELY (ONBOARDING)
+ * ========================================================================== */
+
+.coach-add-card {
+  border-left: 4px solid var(--tak-crimson);
+}
+
+.invite-box {
+  background: #F4F9F5;
+  border: 1.5px solid #B7DEC2;
+  border-radius: var(--radius-md);
+  padding: 14px;
+  margin-bottom: 16px;
+}
+
+.invite-box pre {
+  margin: 10px 0;
+  padding: 10px 12px;
+  background: #FFFFFF;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink-primary);
+}
+
+.onboarding-wrap {
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.onboarding-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.onboarding-step-pill {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
+.onboarding-step-pill.is-active {
+  background: var(--tak-navy);
+  border-color: var(--tak-navy);
+  color: #FFFFFF;
+}
+
+.onboarding-step-pill.is-done {
+  background: var(--tak-green-soft, #E9F6EE);
+  border-color: #B7DEC2;
+  color: #145333;
+}
+
+.onboarding-choice-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.onboarding-choice-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-surface);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.onboarding-choice-card.is-selected {
+  border-color: var(--tak-crimson);
+  background: #FDF5F5;
+}
+
+.onboarding-choice-card input[type="radio"] {
+  margin-top: 3px;
+  accent-color: var(--tak-crimson);
+}
+
+.onboarding-nav-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
