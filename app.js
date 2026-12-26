@@ -318,14 +318,19 @@
 
   async function apiCall(action, payload) {
     const apiUrl = getEffectiveApiUrl();
-    const requestBody = Object.assign(
-      {
-        action: action,
-        athlete_id: state.creds ? state.creds.athlete_id : (payload && payload.athlete_id) || '',
-        pin_koodi: state.creds ? state.creds.pin_koodi : (payload && payload.pin_koodi) || ''
-      },
-      payload || {}
-    );
+    const baseAuth = { action: action };
+    if (action !== 'login' && state.creds && state.creds.session_token) {
+      baseAuth.session_token = state.creds.session_token;
+    } else if (state.creds && state.creds.athlete_id && state.creds.pin_koodi) {
+      baseAuth.athlete_id = state.creds.athlete_id;
+      baseAuth.pin_koodi = state.creds.pin_koodi;
+    } else if (payload) {
+      if (payload.session_token) baseAuth.session_token = payload.session_token;
+      if (payload.athlete_id) baseAuth.athlete_id = payload.athlete_id;
+      if (payload.pin_koodi) baseAuth.pin_koodi = payload.pin_koodi;
+    }
+
+    const requestBody = Object.assign(baseAuth, payload || {});
 
     if (!apiUrl) {
       if (!CONFIG.ALLOW_DEMO_MODE) {
@@ -349,21 +354,44 @@
 
     const data = await response.json();
     if (!data || data.ok === false) {
-      throw new Error((data && data.error) || 'Tuntematon virhe rajapinnassa.');
+      if (data && data.code === 'SESSION_EXPIRED' && action !== 'logout') {
+        clearSavedCreds();
+        state.creds = null;
+        state.user = null;
+        showLoginView();
+      }
+      const err = new Error((data && data.error) || 'Tuntematon virhe rajapinnassa.');
+      err.code = data && data.code ? data.code : '';
+      throw err;
     }
     return data;
   }
 
   async function handleDemoApi(req) {
-    const db = getDemoDb();
-    const idLower = String(req.athlete_id || '').trim().toLowerCase();
-    const pin = String(req.pin_koodi || '').trim();
+    if (req.action === 'logout') {
+      return { ok: true };
+    }
 
-    const user = db.athletes.find(
-      (a) => a.athlete_id.toLowerCase() === idLower && String(a.pin_koodi) === pin
-    );
-    if (!user) {
-      throw new Error('Virheellinen tunnus tai PIN-koodi.');
+    const db = getDemoDb();
+    let user = null;
+
+    if (req.session_token && String(req.session_token).indexOf('demo-token-') === 0) {
+      const tokenId = String(req.session_token).slice('demo-token-'.length).toLowerCase();
+      user = db.athletes.find((a) => a.athlete_id.toLowerCase() === tokenId) || null;
+      if (!user) {
+        const err = new Error('Istunto on vanhentunut. Kirjaudu uudelleen sisään.');
+        err.code = 'SESSION_EXPIRED';
+        throw err;
+      }
+    } else {
+      const idLower = String(req.athlete_id || '').trim().toLowerCase();
+      const pin = String(req.pin_koodi || '').trim();
+      user = db.athletes.find(
+        (a) => a.athlete_id.toLowerCase() === idLower && String(a.pin_koodi) === pin
+      );
+      if (!user) {
+        throw new Error('Virheellinen tunnus tai PIN-koodi.');
+      }
     }
 
     const stripPin = (a) => {
@@ -386,7 +414,12 @@
       const prHistory = db.pr_history
         .filter((r) => r.athlete_id === user.athlete_id)
         .sort((a, b) => String(b.pvm).localeCompare(String(a.pvm)));
-      return { ok: true, user: stripPin(user), workouts: workouts, logs: logs, pr_history: prHistory };
+      const res = { ok: true, user: stripPin(user), workouts: workouts, logs: logs, pr_history: prHistory };
+      if (req.action === 'login') {
+        res.session_token = 'demo-token-' + user.athlete_id;
+        res.session_expires_in = 21600;
+      }
+      return res;
     }
 
     if (req.action === 'saveWorkoutLog') {
@@ -588,10 +621,13 @@
     updateApiStatusBanner();
 
     const saved = loadSavedCreds();
-    if (saved && saved.athlete_id && saved.pin_koodi) {
-      state.creds = saved;
-      performLogin(saved.athlete_id, saved.pin_koodi, saved.remember, true);
+    if (saved && saved.session_token) {
+      resumeSession(saved);
     } else {
+      // Siivotaan vanhat selväkieliset PIN-tallennukset automaattisesti pois selaimesta
+      if (saved && saved.pin_koodi) {
+        clearSavedCreds();
+      }
       showLoginView();
     }
   }
@@ -696,16 +732,69 @@
     updateApiStatusBanner();
   }
 
+  async function resumeSession(saved) {
+    state.creds = {
+      athlete_id: saved.athlete_id || '',
+      session_token: saved.session_token,
+      remember: Boolean(saved.remember)
+    };
+
+    try {
+      const athleteRes = await apiCall('getAthleteDashboard');
+      state.user = athleteRes.user;
+      state.workouts = athleteRes.workouts || [];
+      state.logs = athleteRes.logs || [];
+      state.prHistory = athleteRes.pr_history || [];
+
+      if (state.user.rooli === 'coach') {
+        const coachRes = await apiCall('getCoachDashboard');
+        state.coachData = coachRes;
+        state.activeTab = 'coach-overview';
+      } else {
+        state.coachData = null;
+        state.activeTab = 'workouts';
+      }
+
+      state.selectedWorkoutId = state.workouts.length ? state.workouts[0].workout_id : null;
+      showAppShell();
+      renderApp();
+    } catch (err) {
+      state.creds = null;
+      clearSavedCreds();
+      showLoginView();
+    }
+  }
+
   async function performLogin(athleteId, pinCode, remember, isAuto) {
     const submitBtn = document.getElementById('login-submit-btn');
     showLoginError('');
     submitBtn.disabled = true;
     submitBtn.textContent = 'Kirjaudutaan…';
 
-    state.creds = { athlete_id: athleteId, pin_koodi: pinCode, remember: Boolean(remember) };
-
     try {
-      const athleteRes = await apiCall('login');
+      const athleteRes = await apiCall('login', {
+        athlete_id: athleteId,
+        pin_koodi: pinCode
+      });
+
+      if (athleteRes.session_token) {
+        // Tallennetaan vain määräaikainen istuntotoken — PIN-koodia ei koskaan tallenneta selaimeen
+        state.creds = {
+          athlete_id: athleteRes.user.athlete_id,
+          session_token: athleteRes.session_token,
+          remember: Boolean(remember)
+        };
+        saveCreds(state.creds);
+      } else {
+        // Yhteensopivuus vanhemman Apps Script -version kanssa: pidetään vain muistissa, ei tallenneta selaimeen
+        state.creds = {
+          athlete_id: athleteId,
+          pin_koodi: pinCode,
+          remember: false
+        };
+        clearSavedCreds();
+      }
+
       state.user = athleteRes.user;
       state.workouts = athleteRes.workouts || [];
       state.logs = athleteRes.logs || [];
@@ -723,7 +812,7 @@
       // Valitaan ensimmäinen julkaistu treeni oletukseksi
       state.selectedWorkoutId = state.workouts.length ? state.workouts[0].workout_id : null;
 
-      saveCreds(state.creds);
+      document.getElementById('login-pin').value = '';
       showAppShell();
       renderApp();
 
@@ -779,6 +868,10 @@
   }
 
   function logout() {
+    const token = state.creds && state.creds.session_token;
+    if (token) {
+      apiCall('logout', { session_token: token }).catch(function () {});
+    }
     clearSavedCreds();
     state.creds = null;
     state.user = null;
