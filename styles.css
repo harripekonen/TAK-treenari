@@ -1744,6 +1744,52 @@ code {
   display: block;
 }
 
+.pr-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+}
+
+.pr-action-btn {
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  color: var(--ink-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 4px 8px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.pr-action-btn:hover {
+  background: var(--bg-inset);
+  color: var(--navy);
+  border-color: var(--navy);
+}
+
+.pr-action-btn.is-danger:hover {
+  background: #FEF2F2;
+  color: var(--red);
+  border-color: var(--red);
+}
+
+.pr-edit-form {
+  width: 100%;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-strong, #CBD5E1);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+}
+
+.pr-edit-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
 .pr-list {
   display: flex;
   flex-direction: column;
