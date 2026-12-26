@@ -1739,7 +1739,8 @@ code {
 
 .pr-chart-svg {
   width: 100%;
-  height: 110px;
+  height: auto;
+  max-height: 210px;
   display: block;
 }
 
