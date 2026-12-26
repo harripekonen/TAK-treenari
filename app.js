@@ -510,16 +510,56 @@
       return { ok: true, workout_id: newWk.workout_id, workout: newWk };
     }
 
+    function recalculateDemoWorkouts(athleteId, changedMap) {
+      const changedKeys = Object.keys(changedMap || {});
+      if (!changedKeys.length) return 0;
+      let updatedCount = 0;
+      const aid = String(athleteId || '').toLowerCase();
+      (db.workouts || []).forEach((w) => {
+        if (String(w.athlete_id || '').toLowerCase() !== aid) return;
+        const status = String(w.tila || '').trim().toLowerCase();
+        if (status !== 'julkaistu' && status !== 'luonnos') return;
+        if (!w.treeni_json || !Array.isArray(w.treeni_json.exercises)) return;
+        let workoutChanged = false;
+        w.treeni_json.exercises.forEach((ex) => {
+          const ref = String(ex.ref_max || '').trim();
+          if (!ref || !Object.prototype.hasOwnProperty.call(changedMap, ref)) return;
+          const newMax = Number(changedMap[ref]);
+          if (isNaN(newMax) || newMax <= 0) return;
+          (ex.sets || []).forEach((s) => {
+            const rawPct = String(s.pct || '').trim();
+            if (!rawPct) return;
+            const matches = rawPct.match(/\d+(?:[.,]\d+)?/g);
+            if (!matches || !matches.length) return;
+            let sum = 0;
+            matches.forEach((m) => { sum += parseFloat(m.replace(',', '.')); });
+            const avgPct = sum / matches.length;
+            if (avgPct > 0 && avgPct <= 130) {
+              const newWeight = String(Math.round((newMax * avgPct) / 100));
+              if (String(s.weight_kg || '') !== newWeight) {
+                s.weight_kg = newWeight;
+                workoutChanged = true;
+              }
+            }
+          });
+        });
+        if (workoutChanged) updatedCount++;
+      });
+      return updatedCount;
+    }
+
     if (req.action === 'updateMaxes') {
       const updates = req.maxes || {};
       const recordDate = req.pvm || todayIso();
       const recordNote = req.huomio || 'Päivitetty profiilista';
+      const changedMap = {};
       Object.keys(MAX_LABELS).forEach((field) => {
         if (Object.prototype.hasOwnProperty.call(updates, field)) {
           const prevVal = Number(user[field]) || 0;
           const nextVal = updates[field] === '' ? '' : Number(updates[field]);
           user[field] = nextVal;
           if (nextVal !== '' && nextVal > 0 && nextVal !== prevVal) {
+            changedMap[field] = nextVal;
             db.pr_history.unshift({
               pr_id: 'PR-' + Date.now() + '-' + field,
               athlete_id: user.athlete_id,
@@ -532,11 +572,21 @@
           }
         }
       });
+      const recalcCount = recalculateDemoWorkouts(user.athlete_id, changedMap);
       saveDemoDb(db);
       const prHistory = db.pr_history
         .filter((r) => r.athlete_id === user.athlete_id)
         .sort((a, b) => String(b.pvm).localeCompare(String(a.pvm)));
-      return { ok: true, user: stripPin(user), pr_history: prHistory };
+      const workouts = db.workouts.filter(
+        (w) => w.athlete_id === user.athlete_id && String(w.tila).toLowerCase() === 'julkaistu'
+      );
+      return {
+        ok: true,
+        user: stripPin(user),
+        pr_history: prHistory,
+        workouts: workouts,
+        recalculated_workouts: recalcCount
+      };
     }
 
     if (req.action === 'updateProfile') {
@@ -585,16 +635,30 @@
         huomio: huomio
       };
       db.pr_history.unshift(rec);
+      let recalcCount = 0;
       if (toistot === '1RM' && Object.prototype.hasOwnProperty.call(MAX_LABELS, liike)) {
-        if (tulosKg >= (Number(user[liike]) || 0)) {
+        if (tulosKg > (Number(user[liike]) || 0)) {
           user[liike] = tulosKg;
+          const changedMap = {};
+          changedMap[liike] = tulosKg;
+          recalcCount = recalculateDemoWorkouts(user.athlete_id, changedMap);
         }
       }
       saveDemoDb(db);
       const prHistory = db.pr_history
         .filter((r) => r.athlete_id === user.athlete_id)
         .sort((a, b) => String(b.pvm).localeCompare(String(a.pvm)));
-      return { ok: true, record: rec, user: stripPin(user), pr_history: prHistory };
+      const workouts = db.workouts.filter(
+        (w) => w.athlete_id === user.athlete_id && String(w.tila).toLowerCase() === 'julkaistu'
+      );
+      return {
+        ok: true,
+        record: rec,
+        user: stripPin(user),
+        pr_history: prHistory,
+        workouts: workouts,
+        recalculated_workouts: recalcCount
+      };
     }
 
     if (req.action === 'createAthlete') {
@@ -2975,6 +3039,26 @@
       }
     });
 
+    function syncRefreshedWorkoutsAfterMaxUpdate(workouts) {
+      if (!Array.isArray(workouts)) return;
+      state.workouts = workouts;
+      let progressChanged = false;
+      workouts.forEach((w) => {
+        const draft = state.setProgress[w.workout_id];
+        if (!Array.isArray(draft)) return;
+        const hasActivity = draft.some(
+          (exSets) => Array.isArray(exSets) && exSets.some((s) => s && (s.done || s.skipped || s.extra))
+        );
+        if (!hasActivity) {
+          delete state.setProgress[w.workout_id];
+          progressChanged = true;
+        }
+      });
+      if (progressChanged) {
+        saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+      }
+    }
+
     document.getElementById('maxes-form').addEventListener('submit', async function (e) {
       e.preventDefault();
       const btn = document.getElementById('save-maxes-btn');
@@ -2995,8 +3079,16 @@
         if (Array.isArray(res.pr_history)) {
           state.prHistory = res.pr_history;
         }
+        if (Array.isArray(res.workouts)) {
+          syncRefreshedWorkoutsAfterMaxUpdate(res.workouts);
+        }
         renderProfilePanel();
-        showToast('1RM-maksimit ja ennätyshistoria päivitetty!', 'success');
+        const recalc = Number(res.recalculated_workouts) || 0;
+        if (recalc > 0) {
+          showToast('1RM-maksimit tallennettu ja ' + recalc + ' tulevan harjoituksen kilot päivitetty automaattisesti!', 'success');
+        } else {
+          showToast('1RM-maksimit ja ennätyshistoria päivitetty!', 'success');
+        }
       } catch (err) {
         showToast(err.message || 'Maksimien päivitys epäonnistui.', 'error');
       } finally {
@@ -3054,8 +3146,16 @@
           });
           if (res.user) state.user = res.user;
           if (Array.isArray(res.pr_history)) state.prHistory = res.pr_history;
+          if (Array.isArray(res.workouts)) {
+            syncRefreshedWorkoutsAfterMaxUpdate(res.workouts);
+          }
           renderProfilePanel();
-          showToast('Ennätys kirjattu historiaan!', 'success');
+          const recalc = Number(res.recalculated_workouts) || 0;
+          if (recalc > 0) {
+            showToast('Ennätys kirjattu ja ' + recalc + ' tulevan harjoituksen kilot päivitetty automaattisesti!', 'success');
+          } else {
+            showToast('Ennätys kirjattu historiaan!', 'success');
+          }
         } catch (err) {
           showToast(err.message || 'Ennätyksen tallennus epäonnistui.', 'error');
         } finally {
