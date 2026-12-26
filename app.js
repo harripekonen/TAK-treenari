@@ -60,6 +60,10 @@
     groupPrograms: [],
     prFilter: 'all',
     coachData: null, // { group, athletes, workouts, logs, pr_history, programs }
+    programsData: null, // { programs, drafts, athletes }
+    programImportText: '',
+    programImportPreview: null,
+    programImportSourceId: '',
     activeTab: 'workouts',
     selectedWorkoutId: null,
     barWeight: Number(localStorage.getItem(STORAGE_KEYS.BAR_WEIGHT) || 20),
@@ -839,10 +843,10 @@
       state.prHistory = athleteRes.pr_history || [];
       state.groupPrograms = athleteRes.group_programs || [];
 
-      if (state.user.rooli === 'coach') {
+      if (isCoachOrAdmin(state.user)) {
         const coachRes = await apiCall('getCoachDashboard');
         state.coachData = coachRes;
-        state.activeTab = 'coach-overview';
+        state.activeTab = state.user.rooli === 'coach' ? 'coach-overview' : 'workouts';
       } else {
         state.coachData = null;
         state.activeTab = 'workouts';
@@ -895,11 +899,12 @@
       state.groupPrograms = athleteRes.group_programs || [];
       state.onboardingStep = 1;
       state.onboardingDraft = null;
+      state.programsData = null;
 
-      if (state.user.rooli === 'coach') {
+      if (isCoachOrAdmin(state.user)) {
         const coachRes = await apiCall('getCoachDashboard');
         state.coachData = coachRes;
-        state.activeTab = 'coach-overview';
+        state.activeTab = state.user.rooli === 'coach' ? 'coach-overview' : 'workouts';
       } else {
         state.coachData = null;
         state.activeTab = 'workouts';
@@ -943,8 +948,11 @@
       state.prHistory = athleteRes.pr_history || [];
       state.groupPrograms = athleteRes.group_programs || [];
 
-      if (state.user.rooli === 'coach') {
+      if (isCoachOrAdmin(state.user)) {
         state.coachData = await apiCall('getCoachDashboard');
+        if (state.activeTab === 'coach-programs') {
+          state.programsData = await apiCall('getProgramsAndDrafts');
+        }
       }
 
       if (
@@ -977,6 +985,7 @@
     state.prHistory = [];
     state.groupPrograms = [];
     state.coachData = null;
+    state.programsData = null;
     state.onboardingStep = 1;
     state.onboardingDraft = null;
     document.getElementById('login-pin').value = '';
@@ -988,10 +997,16 @@
    * 4. NAVIGAATIO JA PÄÄRENDERÖINTI
    * ========================================================================== */
 
+  function isCoachOrAdmin(user) {
+    if (!user) return false;
+    const r = String(user.rooli || '').trim().toLowerCase();
+    return r === 'coach' || r === 'admin';
+  }
+
   function needsOnboarding() {
     return Boolean(
       state.user &&
-      state.user.rooli !== 'coach' &&
+      !isCoachOrAdmin(state.user) &&
       String(state.user.alkukysely_tila || '').trim().toLowerCase() === 'odottaa'
     );
   }
@@ -1001,7 +1016,17 @@
       return [
         { id: 'coach-overview', label: 'Tilannekuva', icon: iconPulse() },
         { id: 'coach-athletes', label: 'Urheilijat', icon: iconUsers() },
+        { id: 'coach-programs', label: 'Ohjelmat', icon: iconSpark() },
         { id: 'workouts', label: 'Oma treeni', icon: iconBarbell() },
+        { id: 'profile', label: 'Profiili', icon: iconUser() }
+      ];
+    }
+    if (state.user && state.user.rooli === 'admin') {
+      return [
+        { id: 'workouts', label: 'Treenit', icon: iconBarbell() },
+        { id: 'history', label: 'Historia', icon: iconCalendar() },
+        { id: 'coach-programs', label: 'Ohjelmat', icon: iconSpark() },
+        { id: 'coach-athletes', label: 'Urheilijat', icon: iconUsers() },
         { id: 'profile', label: 'Profiili', icon: iconUser() }
       ];
     }
@@ -1015,7 +1040,9 @@
   function renderApp() {
     if (!state.user) return;
 
-    const roleLabel = state.user.rooli === 'coach' ? 'Valmentaja' : 'Urheilija';
+    const roleLabel =
+      state.user.rooli === 'coach' ? 'Valmentaja' :
+      (state.user.rooli === 'admin' ? 'Ylläpitäjä' : 'Urheilija');
     document.getElementById('topbar-user-meta').textContent =
       state.user.nimi + ' · ' + state.user.ryhma + ' (' + roleLabel + ')';
 
@@ -1025,9 +1052,9 @@
     if (needsOnboarding()) {
       desktopNav.classList.add('hidden');
       mobileNav.classList.add('hidden');
-      ['workouts', 'history', 'profile', 'coach-overview', 'coach-athletes'].forEach((id) => {
+      ['workouts', 'history', 'profile', 'coach-overview', 'coach-athletes', 'coach-programs'].forEach((id) => {
         const el = document.getElementById('panel-' + id);
-        if (el) el.classList.toggle('is-active', id === 'workouts');
+        if (el) el.classList.toggle('hidden', id !== 'workouts');
       });
       renderOnboardingPanel();
       return;
@@ -1069,9 +1096,10 @@
   }
 
   function renderActivePanel() {
-    const panels = ['workouts', 'history', 'profile', 'coach-overview', 'coach-athletes'];
+    const panels = ['workouts', 'history', 'profile', 'coach-overview', 'coach-athletes', 'coach-programs'];
     panels.forEach((id) => {
       const el = document.getElementById('panel-' + id);
+      if (!el) return;
       if (id === state.activeTab) {
         el.classList.remove('hidden');
       } else {
@@ -1084,6 +1112,7 @@
     if (state.activeTab === 'profile') renderProfilePanel();
     if (state.activeTab === 'coach-overview') renderCoachOverviewPanel();
     if (state.activeTab === 'coach-athletes') renderCoachAthletesPanel();
+    if (state.activeTab === 'coach-programs') renderCoachProgramsPanel();
   }
 
   /* ==========================================================================
@@ -3989,6 +4018,442 @@
       : '<p class="muted small" style="padding:10px 0;">Ei ennätyksiä tällä suodattimella.</p>';
 
     return filterHtml + progressionHtml + rowsHtml;
+  }
+
+  /* ==========================================================================
+   * 9A. VALMENTAJA / YLLÄPITÄJÄ: OHJELMAT & LUONNOKSET (GMAIL + GEMINI PRO)
+   * ========================================================================== */
+
+  async function renderCoachProgramsPanel() {
+    const container = document.getElementById('panel-coach-programs');
+    if (!container) return;
+
+    if (!state.programsData) {
+      container.innerHTML = '<div class="card"><p class="muted">Ladataan ohjelmia ja luonnoksia…</p></div>';
+      try {
+        state.programsData = await apiCall('getProgramsAndDrafts');
+      } catch (err) {
+        container.innerHTML =
+          '<div class="card empty-state">' +
+            '<h3>Ohjelmien lataus epäonnistui</h3>' +
+            '<p class="muted small">' + escapeHtml(err.message || '') + '</p>' +
+            '<button type="button" id="retry-programs-btn" class="btn btn-secondary">Yritä uudelleen</button>' +
+          '</div>';
+        const retryBtn = document.getElementById('retry-programs-btn');
+        if (retryBtn) {
+          retryBtn.addEventListener('click', () => {
+            state.programsData = null;
+            renderCoachProgramsPanel();
+          });
+        }
+        return;
+      }
+    }
+
+    const data = state.programsData || { programs: [], drafts: [], athletes: [] };
+    const programs = data.programs || [];
+    const drafts = data.drafts || [];
+    const athletes = data.athletes || [];
+    const athleteById = new Map(athletes.map((a) => [a.athlete_id, a]));
+
+    const pendingPrograms = programs.filter((p) => String(p.kasitelty || 'Ei').toLowerCase() === 'ei');
+    const handledPrograms = programs.filter((p) => String(p.kasitelty || 'Ei').toLowerCase() !== 'ei');
+
+    const renderProgramCard = (p, isPending) => {
+      const hasAttachmentNote = /\[LIITEHUOMIO:/i.test(p.raakateksti || '');
+      return (
+        '<div class="card" style="padding:14px;margin-bottom:10px;' + (isPending ? 'border-left:4px solid var(--tak-crimson);' : '') + '">' +
+          '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">' +
+            '<div>' +
+              '<strong style="font-size:1.05rem;">' + escapeHtml(p.harjoitus_nimi || p.program_id) + '</strong>' +
+              '<div class="metric-strip" style="margin-top:4px;margin-bottom:0;">' +
+                '<span class="badge badge-navy">' + escapeHtml(p.ryhma || 'Masters') + '</span>' +
+                '<span class="badge badge-neutral">' + escapeHtml(p.program_id) + '</span>' +
+                (hasAttachmentNote ? '<span class="badge badge-gold">Sisältää kuvan / liitteen – tarkista sähköposti!</span>' : '') +
+              '</div>' +
+            '</div>' +
+            '<span class="badge ' + (isPending ? 'badge-red' : 'badge-green') + '">' +
+              (isPending ? 'Käsittelemätön' : escapeHtml(p.kasitelty)) +
+            '</span>' +
+          '</div>' +
+          '<details class="athlete-details-drawer" style="margin-top:8px;" ' + (isPending ? 'open' : '') + '>' +
+            '<summary>Näytä raakateksti</summary>' +
+            '<pre style="margin-top:8px;padding:10px;background:var(--bg-inset);border-radius:var(--radius-sm);font-family:inherit;font-size:0.82rem;white-space:pre-wrap;max-height:260px;overflow:auto;">' +
+              escapeHtml(p.raakateksti || '') +
+            '</pre>' +
+          '</details>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">' +
+            '<button type="button" class="btn btn-primary btn-sm" data-copy-program-prompt="' + escapeHtml(p.program_id) + '">' +
+              '1. Kopioi Gemini-kehote (Google AI Pro)' +
+            '</button>' +
+            (isPending
+              ? '<button type="button" class="btn btn-secondary btn-sm" data-dismiss-program="' + escapeHtml(p.program_id) + '">Ohita (ei treeniohjelma)</button>'
+              : '') +
+          '</div>' +
+        '</div>'
+      );
+    };
+
+    // Esikatselu liitetystä JSON-paketista
+    let previewHtml = '';
+    if (state.programImportPreview && state.programImportPreview.length) {
+      previewHtml =
+        '<div style="margin-top:12px;padding:12px;background:#F4F9F5;border:1.5px solid #B7DEC2;border-radius:var(--radius-md);">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">' +
+            '<strong>Esikatselu (' + state.programImportPreview.length + ' treeniä valmiina tuotavaksi)</strong>' +
+            '<button type="button" id="confirm-import-drafts-btn" class="btn btn-primary btn-sm">Tallenna luonnoksina Sheetsiin</button>' +
+          '</div>' +
+          state.programImportPreview.map((item) => {
+            const ath = athleteById.get(item.athlete_id);
+            const t = item.treeni || {};
+            const exs = Array.isArray(t.exercises) ? t.exercises : [];
+            return (
+              '<div style="padding:8px 10px;background:#fff;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);margin-bottom:6px;">' +
+                '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+                  '<strong>' + escapeHtml(ath ? ath.nimi : item.athlete_id) + ' · ' + escapeHtml(t.title || 'Harjoitus') + '</strong>' +
+                  '<span class="badge badge-blue">' + exs.length + ' liikettä</span>' +
+                '</div>' +
+                (item.ai_muutokset ? '<p class="small muted" style="margin-top:4px;">AI: ' + escapeHtml(item.ai_muutokset) + '</p>' : '') +
+                '<div class="small tabular" style="margin-top:6px;">' +
+                  exs.map((e) => {
+                    const setsTxt = (e.sets || []).map((s) => (s.weight_kg ? s.weight_kg + 'kg×' : '') + s.reps).join(', ');
+                    return '<div>• <strong>' + escapeHtml(e.name) + '</strong>: ' + escapeHtml(setsTxt) + '</div>';
+                  }).join('') +
+                '</div>' +
+              '</div>'
+            );
+          }).join('') +
+        '</div>';
+    }
+
+    // Julkaisua odottavat luonnokset
+    let draftsHtml = '';
+    if (!drafts.length) {
+      draftsHtml = '<p class="muted small">Ei julkaisua odottavia luonnoksia.</p>';
+    } else {
+      draftsHtml =
+        '<div style="margin-bottom:10px;display:flex;justify-content:flex-end;">' +
+          '<button type="button" id="publish-all-drafts-btn" class="btn btn-primary btn-sm">Julkaise kaikki luonnokset (' + drafts.length + ')</button>' +
+        '</div>' +
+        drafts.map((w) => {
+          const ath = athleteById.get(w.athlete_id);
+          const t = w.treeni || safeParseJson(w.treeni_json) || {};
+          const exs = Array.isArray(t.exercises) ? t.exercises : [];
+          return (
+            '<div style="padding:12px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);margin-bottom:10px;background:var(--bg-surface);">' +
+              '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">' +
+                '<div>' +
+                  '<strong>' + escapeHtml(ath ? ath.nimi : w.athlete_id) + ' — ' + escapeHtml(t.title || w.workout_id) + '</strong>' +
+                  '<div class="muted small">' + escapeHtml(w.workout_id) + ' · ' + exs.length + ' liikettä</div>' +
+                '</div>' +
+                '<span class="badge badge-gold">Luonnos</span>' +
+              '</div>' +
+              (w.ai_muutokset ? '<p class="small" style="margin-top:6px;color:#163A63;"><strong>AI:</strong> ' + escapeHtml(w.ai_muutokset) + '</p>' : '') +
+              '<details class="athlete-details-drawer" style="margin-top:8px;">' +
+                '<summary>Tarkista liikkeet ja kilot (' + exs.length + ')</summary>' +
+                '<div class="small tabular" style="margin-top:6px;">' +
+                  exs.map((e) => {
+                    const setsTxt = (e.sets || []).map((s) => (s.weight_kg ? s.weight_kg + 'kg×' : '') + s.reps + (s.pct ? ' (' + s.pct + ')' : '')).join(', ');
+                    return '<div style="padding:4px 0;border-bottom:1px solid var(--border-subtle);"><strong>' + escapeHtml(e.name) + '</strong><br>' + escapeHtml(setsTxt) + '</div>';
+                  }).join('') +
+                '</div>' +
+              '</details>' +
+              '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">' +
+                '<button type="button" class="btn btn-primary btn-sm" data-publish-draft="' + escapeHtml(w.workout_id) + '">Julkaise urheilijalle</button>' +
+                '<button type="button" class="btn btn-secondary btn-sm" data-reject-draft="' + escapeHtml(w.workout_id) + '">Hylkää luonnos</button>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+    }
+
+    container.innerHTML =
+      '<div class="section-header">' +
+        '<div>' +
+          '<h2>Ohjelmat & Luonnokset</h2>' +
+          '<p class="muted small">Hae Toman uudet sähköpostit, luo yksilöidyt luonnokset Google AI Prolla ja julkaise tarkistuksen jälkeen.</p>' +
+        '</div>' +
+        '<button type="button" id="sync-gmail-btn" class="btn btn-primary btn-sm">Hae uudet postit Gmailista</button>' +
+      '</div>' +
+
+      '<section class="card">' +
+        '<h3 style="font-size:1.45rem;margin-bottom:8px;">1. Saapuneet ohjelmapostit (' + pendingPrograms.length + ' uutta)</h3>' +
+        (pendingPrograms.length
+          ? pendingPrograms.map((p) => renderProgramCard(p, true)).join('')
+          : '<p class="muted small">Ei uusia käsittelemättömiä ohjelmaposteja. Paina yltä "Hae uudet postit Gmailista" tarkistaaksesi uudet viestit.</p>') +
+        (handledPrograms.length
+          ? '<details class="athlete-details-drawer" style="margin-top:10px;">' +
+              '<summary>Käsitellyt ohjelmapostit (' + handledPrograms.length + ')</summary>' +
+              '<div style="margin-top:10px;">' + handledPrograms.slice(0, 10).map((p) => renderProgramCard(p, false)).join('') + '</div>' +
+            '</details>'
+          : '') +
+      '</section>' +
+
+      '<section class="card">' +
+        '<h3 style="font-size:1.45rem;margin-bottom:4px;">2. Tuo Geminin JSON-vastaus luonnoksiksi</h3>' +
+        '<p class="muted small" style="margin-bottom:10px;">Liitä Google AI Pron palauttama JSON-taulukko alle, tarkista esikatselu ja tallenna luonnoksina Sheetsiin.</p>' +
+        '<div class="field">' +
+          '<label for="gemini-json-input">Geminin palauttama JSON' + (state.programImportSourceId ? ' (lähde: ' + escapeHtml(state.programImportSourceId) + ')' : '') + '</label>' +
+          '<textarea id="gemini-json-input" rows="6" placeholder=\'[{"athlete_id":"harri","ai_muutokset":"...","treeni":{"title":"Harjoitus 29","exercises":[...]}}]\'>' + escapeHtml(state.programImportText || '') + '</textarea>' +
+        '</div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+          '<button type="button" id="preview-json-btn" class="btn btn-secondary btn-sm">Esikatsele JSON</button>' +
+          '<button type="button" id="clear-json-btn" class="btn btn-secondary btn-sm">Tyhjennä</button>' +
+        '</div>' +
+        previewHtml +
+      '</section>' +
+
+      '<section class="card">' +
+        '<h3 style="font-size:1.45rem;margin-bottom:10px;">3. Julkaisua odottavat luonnokset (' + drafts.length + ')</h3>' +
+        draftsHtml +
+      '</section>';
+
+    // Tapahtumat
+    const syncBtn = document.getElementById('sync-gmail-btn');
+    if (syncBtn) {
+      syncBtn.addEventListener('click', async () => {
+        syncBtn.disabled = true;
+        syncBtn.textContent = 'Haetaan Gmailista…';
+        try {
+          const res = await apiCall('syncGmailPrograms');
+          state.programsData = res;
+          renderCoachProgramsPanel();
+          showToast(
+            res.imported > 0
+              ? ('Tuotu ' + res.imported + ' uutta ohjelmapostia Gmailista!')
+              : 'Ei uusia TAK/Ohjelmat-viestejä Gmailissa.',
+            'success'
+          );
+        } catch (err) {
+          showToast(err.message || 'Gmail-haku epäonnistui.', 'error');
+        } finally {
+          syncBtn.disabled = false;
+          syncBtn.textContent = 'Hae uudet postit Gmailista';
+        }
+      });
+    }
+
+    container.querySelectorAll('[data-copy-program-prompt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const prgId = btn.getAttribute('data-copy-program-prompt');
+        const prg = programs.find((p) => p.program_id === prgId);
+        if (!prg) return;
+        state.programImportSourceId = prg.program_id;
+        const promptText = buildProgramGeminiPrompt(prg, athletes, (state.coachData && state.coachData.logs) || []);
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(promptText).then(
+            () => {
+              renderCoachProgramsPanel();
+              showToast('Gemini-kehote kopioitu! Liitä Google AI Prohon ja tuo JSON-vastaus kohtaan 2.', 'success');
+            },
+            () => showToast('Leikepöydälle kopiointi epäonnistui.', 'error')
+          );
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-dismiss-program]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const prgId = btn.getAttribute('data-dismiss-program');
+        btn.disabled = true;
+        try {
+          state.programsData = await apiCall('dismissProgram', { program_id: prgId, status: 'Ohitettu' });
+          renderCoachProgramsPanel();
+          showToast('Viesti merkitty ohitetuksi.', 'success');
+        } catch (err) {
+          showToast(err.message || 'Päivitys epäonnistui.', 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    const jsonInput = document.getElementById('gemini-json-input');
+    if (jsonInput) {
+      jsonInput.addEventListener('input', () => {
+        state.programImportText = jsonInput.value;
+      });
+    }
+
+    const previewBtn = document.getElementById('preview-json-btn');
+    if (previewBtn) {
+      previewBtn.addEventListener('click', () => {
+        try {
+          const parsed = parseGeminiWorkoutsJson(state.programImportText);
+          state.programImportPreview = parsed;
+          renderCoachProgramsPanel();
+          showToast('JSON luettu (' + parsed.length + ' harjoitusta). Tarkista esikatselu ja tallenna luonnoksina!', 'success');
+        } catch (err) {
+          showToast(err.message || 'Virheellinen JSON-muoto.', 'error');
+        }
+      });
+    }
+
+    const clearJsonBtn = document.getElementById('clear-json-btn');
+    if (clearJsonBtn) {
+      clearJsonBtn.addEventListener('click', () => {
+        state.programImportText = '';
+        state.programImportPreview = null;
+        renderCoachProgramsPanel();
+      });
+    }
+
+    const confirmImportBtn = document.getElementById('confirm-import-drafts-btn');
+    if (confirmImportBtn) {
+      confirmImportBtn.addEventListener('click', async () => {
+        confirmImportBtn.disabled = true;
+        confirmImportBtn.textContent = 'Tallennetaan…';
+        try {
+          const res = await apiCall('importDraftWorkouts', {
+            workouts: state.programImportPreview,
+            source_program_id: state.programImportSourceId,
+            tila: 'Luonnos'
+          });
+          state.programsData = res;
+          state.programImportText = '';
+          state.programImportPreview = null;
+          state.programImportSourceId = '';
+          renderCoachProgramsPanel();
+          showToast('Tallennettu ' + (res.created || 0) + ' luonnosta tarkistettavaksi!', 'success');
+        } catch (err) {
+          showToast(err.message || 'Tuonti epäonnistui.', 'error');
+        } finally {
+          confirmImportBtn.disabled = false;
+          confirmImportBtn.textContent = 'Tallenna luonnoksina Sheetsiin';
+        }
+      });
+    }
+
+    const pubAllBtn = document.getElementById('publish-all-drafts-btn');
+    if (pubAllBtn) {
+      pubAllBtn.addEventListener('click', async () => {
+        pubAllBtn.disabled = true;
+        try {
+          const res = await apiCall('updateDraftStatus', { publish_all: true, new_status: 'Julkaistu' });
+          state.programsData = res;
+          const athRes = await apiCall('getAthleteDashboard');
+          state.workouts = athRes.workouts || [];
+          renderCoachProgramsPanel();
+          showToast('Julkaistu ' + (res.updated || 0) + ' harjoitusta urheilijoille!', 'success');
+        } catch (err) {
+          showToast(err.message || 'Julkaisu epäonnistui.', 'error');
+        } finally {
+          pubAllBtn.disabled = false;
+        }
+      });
+    }
+
+    container.querySelectorAll('[data-publish-draft]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const wId = btn.getAttribute('data-publish-draft');
+        btn.disabled = true;
+        try {
+          state.programsData = await apiCall('updateDraftStatus', { workout_id: wId, new_status: 'Julkaistu' });
+          const athRes = await apiCall('getAthleteDashboard');
+          state.workouts = athRes.workouts || [];
+          renderCoachProgramsPanel();
+          showToast('Harjoitus julkaistu urheilijalle!', 'success');
+        } catch (err) {
+          showToast(err.message || 'Julkaisu epäonnistui.', 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-reject-draft]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const wId = btn.getAttribute('data-reject-draft');
+        btn.disabled = true;
+        try {
+          state.programsData = await apiCall('updateDraftStatus', { workout_id: wId, new_status: 'Hylätty' });
+          renderCoachProgramsPanel();
+          showToast('Luonnos hylätty.');
+        } catch (err) {
+          showToast(err.message || 'Hylkäys epäonnistui.', 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  function parseGeminiWorkoutsJson(rawText) {
+    let cleaned = String(rawText || '').trim();
+    if (!cleaned) throw new Error('Liitä ensin Geminin palauttama JSON-teksti.');
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const parsed = JSON.parse(cleaned);
+    const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.workouts) ? parsed.workouts : [parsed]);
+    if (!list.length) throw new Error('JSON ei sisältänyt yhtään harjoitusta.');
+    list.forEach((item, i) => {
+      if (!item || !item.athlete_id || !item.treeni || !Array.isArray(item.treeni.exercises)) {
+        throw new Error('Harjoitus #' + (i + 1) + ' ei vastaa odotettua muotoa (athlete_id + treeni.exercises).');
+      }
+    });
+    return list;
+  }
+
+  function buildProgramGeminiPrompt(program, athletes, allLogs) {
+    const athleteBlocks = athletes.map((a) => {
+      const maxStr = Object.keys(MAX_LABELS)
+        .filter((k) => a[k])
+        .map((k) => MAX_LABELS[k] + ': ' + a[k] + ' kg')
+        .join(', ');
+      const recentLogs = allLogs
+        .filter((l) => l.athlete_id === a.athlete_id)
+        .slice(0, 3)
+        .map((l) => '  - ' + (l.suoritettu_pvm || '') + ' ' + ((l.toteutunut && l.toteutunut.title) || l.workout_id) + ' (RPE ' + l.rpe_1_10 + ', pummit ' + (l.pummit_kpl || 0) + (l.haasteet_kivut ? ', haasteet: ' + l.haasteet_kivut : '') + ')')
+        .join('\n');
+
+      return [
+        '- athlete_id: "' + a.athlete_id + '" (' + a.nimi + ', ' + a.ryhma + (a.ikaluokka ? ', ' + a.ikaluokka : '') + (a.paino_kg ? ', ' + a.paino_kg + ' kg' : '') + ')',
+        '  1RM: ' + (maxStr || 'ei kirjattu'),
+        '  Vahvuudet: ' + (a.vahvuudet || '–'),
+        '  Heikkoudet: ' + (a.heikkoudet || '–'),
+        '  Vammat/rajoitteet: ' + (a.vammat_rajoitteet || '–'),
+        '  Palautuminen/AI-ohje: ' + (a.palautumisprofiili || '–'),
+        '  Tilanne: ' + (a.nykyinen_harjoitus || '–') + (a.aloitusharjoitus ? ' | Aloitus: ' + a.aloitusharjoitus : ''),
+        recentLogs ? '  Viimeisimmät lokit:\n' + recentLogs : ''
+      ].filter(Boolean).join('\n');
+    }).join('\n\n');
+
+    return [
+      'Olet Turun Atleettiklubin (TAK) painonnostovalmennuksen apuri.',
+      'Tehtäväsi on purkaa valmentaja Toman lähettämä runko-ohjelma erillisiksi harjoituksiksi ja laskea jokaiselle urheilijalle yksilöidyt kilot ja mukautukset.',
+      '',
+      '=== TOMAN RUNKO-OHJELMA (' + program.program_id + ': ' + program.harjoitus_nimi + ') ===',
+      program.raakateksti || '',
+      '',
+      '=== URHEILIJAT ===',
+      athleteBlocks,
+      '',
+      '=== SÄÄNNÖT ===',
+      '1. Jos viestissä on useita harjoituksia, luo jokaisesta erillinen alkio kullekin urheilijalle.',
+      '2. Laske jokaisen sarjan weight_kg pyöristettynä lähimpään kokonaiseen kiloon urheilijan oikeasta 1RM-maksimista.',
+      '3. Jos liike on "Kyykky erillisen ohjelman mukaan", lisää liikkeelle "squat_program_picker": true.',
+      '4. Noudata kunkin urheilijan palautumisprofiilia ja vammoja (kerro tehdyt muutokset kentässä ai_muutokset ja ai_note).',
+      '5. Palauta VAIN kelvollinen JSON-taulukko (ei muuta tekstiä) tässä täsmällisessä muodossa:',
+      '[',
+      '  {',
+      '    "athlete_id": "harri",',
+      '    "program_id": "' + program.program_id + '",',
+      '    "ai_muutokset": "Lyhyt yhteenveto yksilöinnistä",',
+      '    "treeni": {',
+      '      "title": "Harjoitus XX",',
+      '      "exercises": [',
+      '        {',
+      '          "order": 1,',
+      '          "name": "Liikkeen nimi",',
+      '          "ref_max": "tempaus_1rm",',
+      '          "coach_note": "Valmentajan ohje",',
+      '          "ai_note": "Yksilöllinen vinkki",',
+      '          "sets": [{ "reps": "3", "pct": "75%", "weight_kg": "58" }]',
+      '        }',
+      '      ]',
+      '    }',
+      '  }',
+      ']'
+    ].join('\n');
   }
 
   /* ==========================================================================

@@ -196,7 +196,11 @@ function routeRequest_(action, payload) {
     'addPrRecord',
     'createAthlete',
     'resetAthletePin',
-    'completeOnboarding'
+    'completeOnboarding',
+    'syncGmailPrograms',
+    'dismissProgram',
+    'importDraftWorkouts',
+    'updateDraftStatus'
   ];
   if (writeActions.indexOf(action) !== -1) {
     if (!checkWriteRateLimit_(String(user.athlete_id || '').trim())) {
@@ -247,6 +251,21 @@ function routeRequest_(action, payload) {
 
     case 'resetAthletePin':
       return jsonResponse_(handleResetAthletePin_(user, payload));
+
+    case 'getProgramsAndDrafts':
+      return jsonResponse_(handleGetProgramsAndDrafts_(user));
+
+    case 'syncGmailPrograms':
+      return jsonResponse_(handleSyncGmailPrograms_(user));
+
+    case 'dismissProgram':
+      return jsonResponse_(handleDismissProgram_(user, payload));
+
+    case 'importDraftWorkouts':
+      return jsonResponse_(handleImportDraftWorkouts_(user, payload));
+
+    case 'updateDraftStatus':
+      return jsonResponse_(handleUpdateDraftStatus_(user, payload));
 
     case 'getCoachDashboard':
       return jsonResponse_(handleGetCoachDashboard_(user));
@@ -437,6 +456,7 @@ function hashAllPlainPinsInSheet() {
  * - Koko seura (päävalmentaja/admin): "*" tai "Kaikki"
  */
 function getCoachAllowedGroups_(user) {
+  if (isAdmin_(user)) return ['*'];
   const raw = String(user.ryhma || '').trim();
   if (!raw) return [];
   if (raw === '*' || raw.toLowerCase() === 'kaikki') {
@@ -454,8 +474,13 @@ function isGroupAllowedForCoach_(coachUser, groupName) {
   return allowed.indexOf(String(groupName || '').trim().toLowerCase()) !== -1;
 }
 
+function isAdmin_(user) {
+  return String(user.rooli || '').trim().toLowerCase() === 'admin';
+}
+
 function isCoach_(user) {
-  return String(user.rooli || '').trim().toLowerCase() === 'coach';
+  const role = String(user.rooli || '').trim().toLowerCase();
+  return role === 'coach' || role === 'admin';
 }
 
 function deriveAgeClass_(birthYear, gender, fallback) {
@@ -1179,11 +1204,12 @@ function handleGetCoachDashboard_(user) {
   const allLogs = readSheetAsObjects_(CONFIG.SHEETS.LOGS);
   const allPrs = readOptionalSheetAsObjects_(CONFIG.SHEETS.PR_HISTORY);
 
-  // Valmentaja näkee oman ryhmänsä (tai ryhmiensä) urheilijat
+  // Valmentaja / ylläpitäjä näkee oman ryhmänsä (tai ryhmiensä) urheilijat (ml. treenaavat ylläpitäjät)
   const groupAthletes = allAthletes
     .filter(function (a) {
+      const r = String(a.rooli || '').trim().toLowerCase();
       return (
-        String(a.rooli || '').trim().toLowerCase() === 'athlete' &&
+        (r === 'athlete' || r === 'admin') &&
         isGroupAllowedForCoach_(user, a.ryhma)
       );
     })
@@ -1512,6 +1538,248 @@ function handleCompleteOnboarding_(user, payload) {
   }
 }
 
+function handleGetProgramsAndDrafts_(user) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Ohjelmien hallinta edellyttää valmentaja- tai ylläpitäjäroolia.' };
+  }
+
+  const allPrograms = readOptionalSheetAsObjects_(CONFIG.SHEETS.PROGRAMS)
+    .filter(function (p) {
+      return isGroupAllowedForCoach_(user, p.ryhma);
+    })
+    .map(function (p) {
+      return {
+        program_id: String(p.program_id || '').trim(),
+        ryhma: String(p.ryhma || '').trim(),
+        harjoitus_nimi: String(p.harjoitus_nimi || p.program_id || '').trim(),
+        raakateksti: String(p.raakateksti || '').trim(),
+        kasitelty: String(p.kasitelty || 'Ei').trim()
+      };
+    });
+
+  const allAthletes = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES)
+    .filter(function (a) {
+      const r = String(a.rooli || '').trim().toLowerCase();
+      return (r === 'athlete' || r === 'admin') && isGroupAllowedForCoach_(user, a.ryhma);
+    })
+    .map(sanitizeAthlete_);
+
+  const allowedIds = {};
+  allAthletes.forEach(function (a) { allowedIds[a.athlete_id] = true; });
+
+  const drafts = readSheetAsObjects_(CONFIG.SHEETS.WORKOUTS)
+    .filter(function (w) {
+      return (
+        Boolean(allowedIds[String(w.athlete_id || '').trim()]) &&
+        String(w.tila || '').trim().toLowerCase() === 'luonnos'
+      );
+    })
+    .map(formatWorkoutRow_);
+
+  return {
+    ok: true,
+    programs: allPrograms.reverse(),
+    drafts: drafts,
+    athletes: allAthletes
+  };
+}
+
+function handleSyncGmailPrograms_(user) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Vain valmentaja tai ylläpitäjä voi hakea ohjelmaposteja.' };
+  }
+  const result = fetchCoachEmails();
+  const stateData = handleGetProgramsAndDrafts_(user);
+  stateData.imported = result && result.imported ? result.imported : 0;
+  return stateData;
+}
+
+function handleDismissProgram_(user, payload) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Vain valmentaja tai ylläpitäjä voi päivittää ohjelmia.' };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const programId = String(payload.program_id || '').trim();
+    const newStatus = sanitizeSheetText_(payload.status || 'Ohitettu', 40);
+    if (!programId) return { ok: false, error: 'Puuttuva program_id.' };
+
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.PROGRAMS);
+    const data = sheet.getDataRange().getValues();
+    if (data.length < 2) return { ok: false, error: 'Runko_Ohjelmat on tyhjä.' };
+    const headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const idCol = headers.indexOf('program_id');
+    const statusCol = headers.indexOf('kasitelty');
+    if (idCol === -1 || statusCol === -1) return { ok: false, error: 'Sarakkeet puuttuvat.' };
+
+    for (let r = 1; r < data.length; r++) {
+      if (String(data[r][idCol] || '').trim() === programId) {
+        sheet.getRange(r + 1, statusCol + 1).setValue(newStatus);
+        break;
+      }
+    }
+    return handleGetProgramsAndDrafts_(user);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleImportDraftWorkouts_(user, payload) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Vain valmentaja tai ylläpitäjä voi tuoda luonnoksia.' };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const items = Array.isArray(payload.workouts) ? payload.workouts : [];
+    if (!items.length) {
+      return { ok: false, error: 'Ei tuotavia harjoituksia.' };
+    }
+    if (items.length > 40) {
+      return { ok: false, error: 'Voit tuoda kerralla enintään 40 harjoitusta.' };
+    }
+
+    const allAthletes = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES);
+    const athleteById = {};
+    allAthletes.forEach(function (a) {
+      athleteById[String(a.athlete_id || '').trim().toLowerCase()] = a;
+    });
+
+    const targetStatus = String(payload.tila || 'Luonnos').trim() === CONFIG.PUBLISHED_STATUS
+      ? CONFIG.PUBLISHED_STATUS
+      : 'Luonnos';
+    const sourceProgramId = sanitizeSheetText_(payload.source_program_id || '', 60);
+
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.WORKOUTS);
+    const headers = getHeaders_(sheet);
+    const stamp = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd-HHmm');
+    let createdCount = 0;
+
+    items.forEach(function (item, idx) {
+      const targetAthId = String(item.athlete_id || '').trim();
+      const athRow = athleteById[targetAthId.toLowerCase()];
+      if (!athRow || !isGroupAllowedForCoach_(user, athRow.ryhma)) {
+        return;
+      }
+      const treeniObj = item.treeni && typeof item.treeni === 'object'
+        ? item.treeni
+        : (typeof item.treeni_json === 'string' ? JSON.parse(item.treeni_json) : null);
+      if (!treeniObj || !Array.isArray(treeniObj.exercises) || !treeniObj.exercises.length) {
+        return;
+      }
+      const serialized = JSON.stringify(treeniObj);
+      if (serialized.length > CONFIG.SECURITY.MAX_JSON_LEN) {
+        return;
+      }
+
+      const workoutId = sanitizeSheetText_(
+        item.workout_id || ('WKT-' + stamp + '-' + (idx + 1) + '-' + targetAthId.toUpperCase()),
+        80
+      );
+      const programId = sanitizeSheetText_(item.program_id || sourceProgramId || 'AI', 60);
+      const aiNotes = sanitizeSheetText_(item.ai_muutokset || '');
+
+      const rowData = {
+        workout_id: workoutId,
+        program_id: programId,
+        athlete_id: String(athRow.athlete_id || '').trim(),
+        suunniteltu_pvm: '',
+        tila: targetStatus,
+        ai_muutokset: aiNotes,
+        treeni_json: serialized
+      };
+
+      const orderedRow = headers.map(function (h) {
+        return rowData.hasOwnProperty(h) ? rowData[h] : '';
+      });
+      sheet.appendRow(orderedRow);
+      createdCount++;
+    });
+
+    if (createdCount === 0) {
+      return { ok: false, error: 'Yhtään kelvollista harjoitusta ei voitu tuoda. Tarkista athlete_id ja exercises-rakenne.' };
+    }
+
+    // Merkitään lähdeohjelma käsitellyksi Runko_Ohjelmat-välilehdellä
+    if (sourceProgramId) {
+      const prgSheet = getSheetOrThrow_(CONFIG.SHEETS.PROGRAMS);
+      const prgData = prgSheet.getDataRange().getValues();
+      if (prgData.length >= 2) {
+        const prgHeaders = prgData[0].map(function (h) { return String(h || '').trim(); });
+        const pIdCol = prgHeaders.indexOf('program_id');
+        const pStatusCol = prgHeaders.indexOf('kasitelty');
+        if (pIdCol !== -1 && pStatusCol !== -1) {
+          for (let r = 1; r < prgData.length; r++) {
+            if (String(prgData[r][pIdCol] || '').trim() === sourceProgramId) {
+              prgSheet.getRange(r + 1, pStatusCol + 1).setValue('Kyllä');
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    const res = handleGetProgramsAndDrafts_(user);
+    res.created = createdCount;
+    return res;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleUpdateDraftStatus_(user, payload) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Vain valmentaja tai ylläpitäjä voi julkaista luonnoksia.' };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const newStatus = String(payload.new_status || '').trim();
+    if (newStatus !== CONFIG.PUBLISHED_STATUS && newStatus !== 'Hylätty') {
+      return { ok: false, error: 'Virheellinen tila.' };
+    }
+
+    const publishAll = Boolean(payload.publish_all);
+    const targetWorkoutId = String(payload.workout_id || '').trim();
+
+    const allAthletes = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES);
+    const allowedAthIds = {};
+    allAthletes.forEach(function (a) {
+      if (isGroupAllowedForCoach_(user, a.ryhma)) {
+        allowedAthIds[String(a.athlete_id || '').trim().toLowerCase()] = true;
+      }
+    });
+
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.WORKOUTS);
+    const data = sheet.getDataRange().getValues();
+    if (data.length < 2) return { ok: false, error: 'Yksiloidyt_Treenit on tyhjä.' };
+    const headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const wCol = headers.indexOf('workout_id');
+    const aCol = headers.indexOf('athlete_id');
+    const tCol = headers.indexOf('tila');
+    if (wCol === -1 || aCol === -1 || tCol === -1) return { ok: false, error: 'Sarakkeet puuttuvat.' };
+
+    let updatedCount = 0;
+    for (let r = 1; r < data.length; r++) {
+      const rowStatus = String(data[r][tCol] || '').trim().toLowerCase();
+      const rowAth = String(data[r][aCol] || '').trim().toLowerCase();
+      const rowWkt = String(data[r][wCol] || '').trim();
+      if (rowStatus !== 'luonnos' || !allowedAthIds[rowAth]) continue;
+      if (publishAll || rowWkt === targetWorkoutId) {
+        sheet.getRange(r + 1, tCol + 1).setValue(newStatus);
+        updatedCount++;
+      }
+    }
+
+    const res = handleGetProgramsAndDrafts_(user);
+    res.updated = updatedCount;
+    return res;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /* ============================================================================
  * 5. GMAIL-TARKKAILIJA (PELKKÄ LUKUOIKEUS: gmail.readonly + Gmail API v1)
  * ============================================================================
@@ -1555,7 +1823,14 @@ function fetchCoachEmails() {
 
     const msg = Gmail.Users.Messages.get('me', ref.id, { format: 'full' });
     const subject = getGmailHeader_(msg, 'Subject') || 'Nimetön harjoitus';
-    const plainBody = extractGmailPlainBody_(msg).trim();
+    let plainBody = extractGmailPlainBody_(msg).trim();
+    const attachmentNames = listGmailAttachmentNames_(msg);
+    if (attachmentNames.length > 0) {
+      plainBody =
+        '[LIITEHUOMIO: Viestissä on ' + attachmentNames.length + ' kuvaa/liitettä (' +
+        attachmentNames.join(', ') + ') – tarkista sähköposti!]\n\n' + plainBody;
+    }
+
     const internalMs = Number(msg.internalDate || Date.now());
     const msgDate = new Date(internalMs);
 
@@ -1588,6 +1863,25 @@ function fetchCoachEmails() {
 
   Logger.log('Tuotu ' + importedCount + ' uutta runko-ohjelmaa Runko_Ohjelmat-välilehdelle.');
   return { imported: importedCount };
+}
+
+function listGmailAttachmentNames_(message) {
+  const names = [];
+  function walk(part) {
+    if (!part) return;
+    const filename = String(part.filename || '').trim();
+    const mime = String(part.mimeType || '').toLowerCase();
+    if (filename && (mime.indexOf('image/') === 0 || (part.body && part.body.attachmentId))) {
+      names.push(filename);
+    }
+    if (Array.isArray(part.parts)) {
+      part.parts.forEach(walk);
+    }
+  }
+  if (message && message.payload) {
+    walk(message.payload);
+  }
+  return names;
 }
 
 function getProcessedGmailIds_() {
