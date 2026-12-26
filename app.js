@@ -69,6 +69,7 @@
     composerGroup: 'Masters',
     composerPreviewAthleteId: '',
     composerAddBlockOpen: false,
+    composerEditingBlockId: null,
     programImportText: '',
     programImportPreview: null,
     programImportSourceId: '',
@@ -4547,54 +4548,76 @@
       }).join('') +
       '</div>';
 
-    const refMaxOptionsHtml =
-      '<option value="">Ei viitemaksimia (oma paino / vapaa)</option>' +
-      Object.keys(MAX_LABELS).map((k) => '<option value="' + k + '">' + escapeHtml(MAX_LABELS[k]) + '</option>').join('');
+    const editingBlock = state.composerEditingBlockId
+      ? blocks.find((b) => b.block_id === state.composerEditingBlockId) || null
+      : null;
+    const isFormOpen = Boolean(state.composerAddBlockOpen || editingBlock);
 
-    const addBlockFormHtml = state.composerAddBlockOpen
-      ? '<form id="composer-new-block-form" style="padding:12px;background:var(--bg-inset);border-radius:var(--radius-sm);margin-bottom:12px;">' +
+    const refMaxOptionsHtml = (selectedRef) =>
+      '<option value=""' + (!selectedRef ? ' selected' : '') + '>Ei viitemaksimia (oma paino / vapaa)</option>' +
+      Object.keys(MAX_LABELS)
+        .map((k) => '<option value="' + k + '"' + (selectedRef === k ? ' selected' : '') + '>' + escapeHtml(MAX_LABELS[k]) + '</option>')
+        .join('');
+
+    const formSetsText = editingBlock
+      ? (editingBlock.sets || []).map((s) => (s.pct ? s.pct + 'x' : '') + s.reps).join(', ')
+      : '';
+    const formLoad = editingBlock ? (editingBlock.kuormitus || 'Normaali') : 'Normaali';
+
+    const addBlockFormHtml = isFormOpen
+      ? '<form id="composer-new-block-form" style="padding:12px;background:var(--bg-inset);border:1.5px solid var(--tak-navy);border-radius:var(--radius-sm);margin-bottom:12px;">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
-            '<strong>Uusi liikeharjoite kirjastoon</strong>' +
+            '<strong>' + (editingBlock ? ('Muokkaa liikeharjoitetta #' + (editingBlock.jarjestys || '')) : 'Uusi liikeharjoite kirjastoon') + '</strong>' +
             '<button type="button" id="close-new-block-btn" class="btn btn-secondary btn-sm">Sulje</button>' +
           '</div>' +
+          '<input name="block_id" type="hidden" value="' + escapeHtml(editingBlock ? editingBlock.block_id : '') + '">' +
           '<div class="maxes-grid">' +
-            '<div class="field" style="margin-bottom:0;"><label>Kategoria</label><input name="kategoria" type="text" value="' + escapeHtml(state.composerCategory || 'Tempaus') + '" required></div>' +
-            '<div class="field" style="margin-bottom:0;"><label>Järjestys #</label><input name="jarjestys" type="number" min="1" value="' + (catBlocks.length + 1) + '" class="tabular"></div>' +
-            '<div class="field" style="margin-bottom:0;"><label>Kuormitus</label><select name="kuormitus"><option value="Kevyt">Kevyt</option><option value="Normaali" selected>Normaali</option><option value="Kova">Kova</option></select></div>' +
+            '<div class="field" style="margin-bottom:0;"><label>Kategoria</label><input name="kategoria" type="text" value="' + escapeHtml(editingBlock ? editingBlock.kategoria : (state.composerCategory || 'Tempaus')) + '" required></div>' +
+            '<div class="field" style="margin-bottom:0;"><label>Järjestys #</label><input name="jarjestys" type="number" min="1" value="' + escapeHtml(String(editingBlock ? (editingBlock.jarjestys || 1) : (catBlocks.length + 1))) + '" class="tabular"></div>' +
+            '<div class="field" style="margin-bottom:0;"><label>Kuormitus</label><select name="kuormitus">' +
+              '<option value="Kevyt"' + (formLoad === 'Kevyt' ? ' selected' : '') + '>Kevyt</option>' +
+              '<option value="Normaali"' + (formLoad === 'Normaali' ? ' selected' : '') + '>Normaali</option>' +
+              '<option value="Kova"' + (formLoad === 'Kova' ? ' selected' : '') + '>Kova</option>' +
+            '</select></div>' +
           '</div>' +
-          '<div class="field" style="margin-top:8px;margin-bottom:0;"><label>Liikkeen nimi *</label><input name="nimi" type="text" placeholder="esim. Tempaus kyykkyyn riipusta PA" required></div>' +
-          '<div class="field" style="margin-top:8px;margin-bottom:0;"><label>Viitemaksimi (1RM)</label><select name="ref_max">' + refMaxOptionsHtml + '</select></div>' +
-          '<div class="field" style="margin-top:8px;margin-bottom:0;"><label>Sarjat (muodossa esim. 72%x3, 78%x2, 83%x2, 88%x1) *</label><input name="sarjat_text" type="text" placeholder="72%x3, 78%x2, 83%x2, 88%x1" required></div>' +
-          '<div class="field" style="margin-top:8px;margin-bottom:10px;"><label>Valmentajan ohje (valinnainen)</label><input name="valmentajan_ohje" type="text" placeholder="esim. Pidä tanko lähellä polven ohituksessa"></div>' +
-          '<button type="submit" id="save-new-block-btn" class="btn btn-primary btn-sm">Tallenna liikeharjoite</button>' +
+          '<div class="field" style="margin-top:8px;margin-bottom:0;"><label>Liikkeen nimi *</label><input name="nimi" type="text" placeholder="esim. Tempaus kyykkyyn riipusta PA" value="' + escapeHtml(editingBlock ? editingBlock.nimi : '') + '" required></div>' +
+          '<div class="field" style="margin-top:8px;margin-bottom:0;"><label>Viitemaksimi (1RM)</label><select name="ref_max">' + refMaxOptionsHtml(editingBlock ? editingBlock.ref_max : '') + '</select></div>' +
+          '<div class="field" style="margin-top:8px;margin-bottom:0;"><label>Sarjat (esim. 72%x3, 78%x2, 83%x2, 88%x1) *</label><input name="sarjat_text" type="text" placeholder="72%x3, 78%x2, 83%x2, 88%x1" value="' + escapeHtml(formSetsText) + '" required></div>' +
+          '<div class="field" style="margin-top:8px;margin-bottom:8px;"><label>Valmentajan ohje (valinnainen)</label><input name="valmentajan_ohje" type="text" placeholder="esim. Pidä tanko lähellä polven ohituksessa" value="' + escapeHtml(editingBlock ? (editingBlock.valmentajan_ohje || '') : '') + '"></div>' +
+          (editingBlock
+            ? '<div class="field" style="margin-bottom:10px;"><label>Käytetty harjoituksessa (tyhjennä nollataksesi)</label><input name="kaytetty_harjoituksessa" type="text" value="' + escapeHtml(editingBlock.kaytetty_harjoituksessa || '') + '"></div>'
+            : '') +
+          '<button type="submit" id="save-new-block-btn" class="btn btn-primary btn-sm">' + (editingBlock ? 'Tallenna muutokset' : 'Tallenna uusi liikeharjoite') + '</button>' +
         '</form>'
       : '';
 
     const blocksListHtml = catBlocks.length
-      ? catBlocks.map((b) => {
+      ? catBlocks.map((b, bIdx) => {
           const isNext = nextUnused && nextUnused.block_id === b.block_id;
           const isUsed = Boolean(b.kaytetty_harjoituksessa);
+          const isEditing = editingBlock && editingBlock.block_id === b.block_id;
           const setsTxt = (b.sets || []).map((s) => (s.pct ? s.pct + '×' : '') + s.reps).join(', ');
           const loadBadge = b.kuormitus === 'Kova' ? 'badge-red' : (b.kuormitus === 'Kevyt' ? 'badge-green' : 'badge-blue');
           return (
-            '<div class="block-card ' + (isNext ? 'is-next' : (isUsed ? 'is-used' : '')) + '">' +
-              '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">' +
-                '<div>' +
-                  '<strong>#' + (b.jarjestys || '–') + ' · ' + escapeHtml(b.nimi) + '</strong>' +
-                  '<div class="metric-strip" style="margin-top:4px;margin-bottom:0;">' +
-                    '<span class="badge ' + loadBadge + '">' + escapeHtml(b.kuormitus) + '</span>' +
-                    (isNext ? '<span class="badge badge-green">Seuraava vuorossa</span>' : '') +
-                    (isUsed ? '<span class="badge badge-neutral">✓ Käytetty: ' + escapeHtml(b.kaytetty_harjoituksessa) + '</span>' : '') +
-                  '</div>' +
-                '</div>' +
-                '<div style="display:flex;gap:4px;flex-wrap:wrap;">' +
-                  '<button type="button" class="btn btn-primary btn-sm" data-add-block-to-workout="' + escapeHtml(b.block_id) + '">+ Lisää</button>' +
-                  '<button type="button" class="btn btn-secondary btn-sm" title="Kopioi seuraavaksi (+2 %)" data-clone-block="' + escapeHtml(b.block_id) + '">+2%</button>' +
-                  '<button type="button" class="btn btn-secondary btn-sm" title="Poista kirjastosta" data-delete-block="' + escapeHtml(b.block_id) + '">×</button>' +
+            '<div class="block-card ' + (isEditing ? 'is-editing ' : '') + (isNext ? 'is-next' : (isUsed ? 'is-used' : '')) + '">' +
+              '<div>' +
+                '<strong>#' + (b.jarjestys || (bIdx + 1)) + ' · ' + escapeHtml(b.nimi) + '</strong>' +
+                '<div class="metric-strip" style="margin-top:4px;margin-bottom:0;">' +
+                  '<span class="badge ' + loadBadge + '">' + escapeHtml(b.kuormitus) + '</span>' +
+                  (isNext ? '<span class="badge badge-green">Seuraava vuorossa</span>' : '') +
+                  (isUsed ? '<span class="badge badge-neutral">✓ Käytetty: ' + escapeHtml(b.kaytetty_harjoituksessa) + '</span>' : '') +
                 '</div>' +
               '</div>' +
               '<div class="small tabular" style="margin-top:6px;color:var(--tak-navy);">' + escapeHtml(setsTxt || 'Vapaa / ei sarjoja') + '</div>' +
               (b.valmentajan_ohje ? '<div class="muted small" style="margin-top:3px;">' + escapeHtml(b.valmentajan_ohje) + '</div>' : '') +
+              '<div class="block-actions">' +
+                '<button type="button" class="btn btn-primary btn-sm" data-tooltip="Lisää tämä liike oikealla koottavaan harjoitukseen" title="Lisää harjoitukseen" data-add-block-to-workout="' + escapeHtml(b.block_id) + '">+ Harjoitukseen</button>' +
+                '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Muokkaa liikkeen nimeä, sarjoja, prosentteja ja ohjetta" title="Muokkaa liikeharjoitetta" data-edit-block="' + escapeHtml(b.block_id) + '">Muokkaa</button>' +
+                '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Luo uusi palikka listan loppuun +2 % kovemmilla prosenteilla" title="Kopioi seuraavaksi (+2 %)" data-clone-block="' + escapeHtml(b.block_id) + '">Kopioi (+2 %)</button>' +
+                (bIdx > 0 ? '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Siirrä ylemmäs progressiossa" title="Siirrä ylemmäs" data-move-block-up="' + escapeHtml(b.block_id) + '">↑</button>' : '') +
+                (bIdx < catBlocks.length - 1 ? '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Siirrä alemmas progressiossa" title="Siirrä alemmas" data-move-block-down="' + escapeHtml(b.block_id) + '">↓</button>' : '') +
+                '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Poista tämä liikeharjoite kirjastosta" title="Poista kirjastosta" data-delete-block="' + escapeHtml(b.block_id) + '">Poista</button>' +
+              '</div>' +
             '</div>'
           );
         }).join('')
@@ -4639,9 +4662,9 @@
                   '<div class="muted small">' + escapeHtml(it.kategoria) + (it.ref_max ? ' · ' + escapeHtml(formatLiftName(it.ref_max)) : '') + '</div>' +
                 '</div>' +
                 '<div style="display:flex;gap:4px;">' +
-                  (idx > 0 ? '<button type="button" class="btn btn-secondary btn-sm" data-move-comp-up="' + idx + '">↑</button>' : '') +
-                  (idx < compItems.length - 1 ? '<button type="button" class="btn btn-secondary btn-sm" data-move-comp-down="' + idx + '">↓</button>' : '') +
-                  '<button type="button" class="btn btn-secondary btn-sm" data-remove-comp="' + idx + '">×</button>' +
+                  (idx > 0 ? '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Siirrä liikettä ylemmäs harjoituksessa" title="Siirrä ylemmäs" data-move-comp-up="' + idx + '">↑</button>' : '') +
+                  (idx < compItems.length - 1 ? '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Siirrä liikettä alemmas harjoituksessa" title="Siirrä alemmas" data-move-comp-down="' + idx + '">↓</button>' : '') +
+                  '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Poista liike tästä harjoituksesta" title="Poista harjoituksesta" data-remove-comp="' + idx + '">×</button>' +
                 '</div>' +
               '</div>' +
               '<div class="small tabular" style="margin-top:6px;color:var(--tak-navy);">' + escapeHtml(setsHtml) + '</div>' +
@@ -4649,26 +4672,27 @@
             '</div>'
           );
         }).join('')
-      : '<p class="muted small" style="padding:14px 0;">Valitse vasemmalta liikeharjoitteita <strong>+ Lisää</strong> -napilla kootaksesi harjoituksen.</p>';
+      : '<p class="muted small" style="padding:14px 0;">Valitse vasemmalta liikeharjoitteita <strong>+ Harjoitukseen</strong> -napilla kootaksesi harjoituksen.</p>';
 
     container.innerHTML =
       subTabBarHtml +
       '<div class="section-header">' +
         '<div>' +
           '<h2>Ohjelmien koostaja (Kokeilunäkymä)</h2>' +
-          '<p class="muted small">Rakenna liikekohtaiset progressiot (esim. Tempaus, Kyykky, Penkki) ja kokoa niistä varsinaiset harjoitukset.</p>' +
+          '<p class="muted small">Hallitse liikekohtaisia progressioita, kokoa niistä harjoitus ja lähetä se AI-yksilöintiin.</p>' +
         '</div>' +
-        '<button type="button" id="toggle-new-block-btn" class="btn btn-primary btn-sm">' +
-          (state.composerAddBlockOpen ? 'Sulje lomake' : '+ Uusi liikeharjoite') +
+        '<button type="button" id="toggle-new-block-btn" class="btn btn-primary btn-sm" data-tooltip="Lisää uusi liikeharjoite valittuun kategoriaan">' +
+          (isFormOpen && !editingBlock ? 'Sulje lomake' : '+ Uusi liikeharjoite') +
         '</button>' +
       '</div>' +
 
       '<div class="composer-grid">' +
         '<section class="card">' +
           '<h3 style="font-size:1.35rem;margin-bottom:8px;">1. Liikeohjelmakirjasto (' + blocks.length + ' palikkaa)</h3>' +
+          '<div class="composer-helper-note">Vinkki: lisää palikoita harjoitukseen <strong>+ Harjoitukseen</strong> -napilla, muokkaa sarjoja <strong>Muokkaa</strong>-napilla tai kasvata progressiota <strong>Kopioi (+2 %)</strong> -napilla.</div>' +
           catPillsHtml +
           addBlockFormHtml +
-          '<div style="max-height:640px;overflow:auto;padding-right:2px;">' + blocksListHtml + '</div>' +
+          '<div style="max-height:660px;overflow:auto;padding-right:2px;">' + blocksListHtml + '</div>' +
         '</section>' +
 
         '<section class="card" style="border-left:4px solid var(--tak-navy);">' +
@@ -4690,11 +4714,12 @@
           composedListHtml +
           (compItems.length
             ? '<div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle);">' +
-                '<button type="button" id="comp-save-gemini-btn" class="btn btn-primary btn-block">1. Tallenna Runko-ohjelmaksi & Kopioi Gemini-kehote</button>' +
-                '<button type="button" id="comp-create-drafts-btn" class="btn btn-accent btn-block">2. Luo suoraan Luonnoksina ryhmälle (1RM-kilot)</button>' +
+                '<button type="button" id="comp-save-gemini-btn" class="btn btn-primary btn-block" data-tooltip="Tallentaa Runko_Ohjelmat-listalle → Antigravity-automaatio luo urheilijakohtaiset luonnokset tarkistettavaksi">Lähetä AI-yksilöintiin (tallenna runko-ohjelma)</button>' +
+                '<p class="muted small" style="margin:-2px 0 4px;">Tallentaa <code>Runko_Ohjelmat</code>-listalle, josta automaatio luo urheilijakohtaiset luonnokset julkaistavaksi.</p>' +
+                '<button type="button" id="comp-create-drafts-btn" class="btn btn-accent btn-block" data-tooltip="Laskee kilot suoraan 1RM-maksimeista ilman AI-muokkauksia ja vie Luonnokset-listalle">Luo luonnokset heti (pelkät 1RM-kilot)</button>' +
                 '<div style="display:flex;gap:8px;">' +
-                  '<button type="button" id="comp-copy-text-btn" class="btn btn-secondary btn-sm" style="flex:1;">Kopioi tekstinä (sähköpostiin)</button>' +
-                  '<button type="button" id="comp-clear-btn" class="btn btn-secondary btn-sm">Tyhjennä</button>' +
+                  '<button type="button" id="comp-copy-text-btn" class="btn btn-secondary btn-sm" style="flex:1;" data-tooltip="Kopioi koottu harjoitus tekstinä esim. sähköpostiin tai WhatsAppiin">Kopioi tekstinä</button>' +
+                  '<button type="button" id="comp-clear-btn" class="btn btn-secondary btn-sm" data-tooltip="Tyhjennä koottavan harjoituksen liikkeet">Tyhjennä</button>' +
                 '</div>' +
               '</div>'
             : '') +
@@ -4707,6 +4732,7 @@
     container.querySelectorAll('[data-composer-cat]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.composerCategory = btn.getAttribute('data-composer-cat');
+        state.composerEditingBlockId = null;
         renderCoachProgramsPanel();
       });
     });
@@ -4714,7 +4740,12 @@
     const toggleNewBtn = document.getElementById('toggle-new-block-btn');
     if (toggleNewBtn) {
       toggleNewBtn.addEventListener('click', () => {
-        state.composerAddBlockOpen = !state.composerAddBlockOpen;
+        if (state.composerEditingBlockId) {
+          state.composerEditingBlockId = null;
+          state.composerAddBlockOpen = true;
+        } else {
+          state.composerAddBlockOpen = !state.composerAddBlockOpen;
+        }
         renderCoachProgramsPanel();
       });
     }
@@ -4722,9 +4753,19 @@
     if (closeNewBtn) {
       closeNewBtn.addEventListener('click', () => {
         state.composerAddBlockOpen = false;
+        state.composerEditingBlockId = null;
         renderCoachProgramsPanel();
       });
     }
+
+    // Muokkaa olemassa olevaa liikeharjoitetta
+    container.querySelectorAll('[data-edit-block]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.composerEditingBlockId = btn.getAttribute('data-edit-block');
+        state.composerAddBlockOpen = false;
+        renderCoachProgramsPanel();
+      });
+    });
 
     const newBlockForm = document.getElementById('composer-new-block-form');
     if (newBlockForm) {
@@ -4735,31 +4776,66 @@
         btn.textContent = 'Tallennetaan…';
         const fd = new FormData(newBlockForm);
         const sets = parseSimpleSetsString(String(fd.get('sarjat_text') || ''));
+        const existingId = String(fd.get('block_id') || '').trim();
         try {
           const res = await apiCall('saveMovementBlock', {
             block: {
+              block_id: existingId || undefined,
               kategoria: String(fd.get('kategoria') || '').trim(),
               jarjestys: Number(fd.get('jarjestys') || 1),
               nimi: String(fd.get('nimi') || '').trim(),
               ref_max: String(fd.get('ref_max') || '').trim(),
               kuormitus: String(fd.get('kuormitus') || 'Normaali').trim(),
               valmentajan_ohje: String(fd.get('valmentajan_ohje') || '').trim(),
+              kaytetty_harjoituksessa: existingId ? String(fd.get('kaytetty_harjoituksessa') || '').trim() : '',
               sets: sets
             }
           });
           state.movementBlocks = res.blocks || [];
           state.composerCategory = String(fd.get('kategoria') || state.composerCategory).trim();
           state.composerAddBlockOpen = false;
+          state.composerEditingBlockId = null;
           renderCoachProgramsPanel();
-          showToast('Liikeharjoite tallennettu Liikeohjelmat-välilehdelle!', 'success');
+          showToast(existingId ? 'Liikeharjoite päivitetty!' : 'Uusi liikeharjoite tallennettu kirjastoon!', 'success');
         } catch (err) {
           showToast(err.message || 'Tallennus epäonnistui.', 'error');
         } finally {
           btn.disabled = false;
-          btn.textContent = 'Tallenna liikeharjoite';
+          btn.textContent = existingId ? 'Tallenna muutokset' : 'Tallenna uusi liikeharjoite';
         }
       });
     }
+
+    // Järjestyksen vaihto liikekirjastossa (↑ / ↓)
+    const swapLibraryBlocks = async (blockId, direction) => {
+      const idx = catBlocks.findIndex((x) => x.block_id === blockId);
+      const targetIdx = idx + direction;
+      if (idx === -1 || targetIdx < 0 || targetIdx >= catBlocks.length) return;
+      const a = catBlocks[idx];
+      const b = catBlocks[targetIdx];
+      let ordA = Number(a.jarjestys) || (idx + 1);
+      let ordB = Number(b.jarjestys) || (targetIdx + 1);
+      if (ordA === ordB) {
+        ordA = idx + 1;
+        ordB = targetIdx + 1;
+      }
+      try {
+        await apiCall('saveMovementBlock', { block: Object.assign({}, a, { jarjestys: ordB }) });
+        const res = await apiCall('saveMovementBlock', { block: Object.assign({}, b, { jarjestys: ordA }) });
+        state.movementBlocks = res.blocks || [];
+        renderCoachProgramsPanel();
+        showToast('Liikkeen järjestys päivitetty!', 'success');
+      } catch (err) {
+        showToast(err.message || 'Järjestyksen vaihto epäonnistui.', 'error');
+      }
+    };
+
+    container.querySelectorAll('[data-move-block-up]').forEach((btn) => {
+      btn.addEventListener('click', () => swapLibraryBlocks(btn.getAttribute('data-move-block-up'), -1));
+    });
+    container.querySelectorAll('[data-move-block-down]').forEach((btn) => {
+      btn.addEventListener('click', () => swapLibraryBlocks(btn.getAttribute('data-move-block-down'), 1));
+    });
 
     // Lisää palikka harjoitukseen
     container.querySelectorAll('[data-add-block-to-workout]').forEach((btn) => {
@@ -4812,6 +4888,7 @@
         try {
           const res = await apiCall('deleteMovementBlock', { block_id: bid });
           state.movementBlocks = res.blocks || [];
+          if (state.composerEditingBlockId === bid) state.composerEditingBlockId = null;
           renderCoachProgramsPanel();
           showToast('Liikeharjoite poistettu.');
         } catch (err) {
@@ -4864,7 +4941,7 @@
       });
     });
 
-    // 1. Tallenna Runko-ohjelmaksi & Kopioi Gemini-kehote
+    // 1. Lähetä AI-yksilöintiin (tallentaa Runko_Ohjelmat-listalle → Antigravity-automaatio poimii sen!)
     const saveGeminiBtn = document.getElementById('comp-save-gemini-btn');
     if (saveGeminiBtn) {
       saveGeminiBtn.addEventListener('click', async () => {
@@ -4873,7 +4950,7 @@
         const plainText = buildComposedPlainText(title, state.composerItems);
         const usedIds = state.composerItems.map((it) => it.block_id).filter(Boolean);
         saveGeminiBtn.disabled = true;
-        saveGeminiBtn.textContent = 'Tallennetaan…';
+        saveGeminiBtn.textContent = 'Lähetetään…';
         try {
           const res = await apiCall('saveComposedProgram', {
             harjoitus_nimi: title,
@@ -4884,25 +4961,19 @@
           state.programsData = res;
           if (res.blocks) state.movementBlocks = res.blocks;
           state.programImportSourceId = res.program_id || '';
-          const fakePrg = { program_id: res.program_id || 'KOOSTE', harjoitus_nimi: title, raakateksti: plainText };
-          const promptText = buildProgramGeminiPrompt(fakePrg, athletes, (state.coachData && state.coachData.logs) || []);
-          if (navigator.clipboard) {
-            navigator.clipboard.writeText(promptText).catch(() => {});
-          }
           state.composerItems = [];
-          state.programsSubTab = 'inbox';
           renderCoachProgramsPanel();
-          showToast('Tallennettu Runko-ohjelmaksi ja Gemini-kehote kopioitu! Liitä Google AI Prohon.', 'success');
+          showToast('Tallennettu Runko_Ohjelmat-listalle! Automaatio luo urheilijakohtaiset luonnokset tarkistettavaksi.', 'success');
         } catch (err) {
           showToast(err.message || 'Tallennus epäonnistui.', 'error');
         } finally {
           saveGeminiBtn.disabled = false;
-          saveGeminiBtn.textContent = '1. Tallenna Runko-ohjelmaksi & Kopioi Gemini-kehote';
+          saveGeminiBtn.textContent = 'Lähetä AI-yksilöintiin (tallenna runko-ohjelma)';
         }
       });
     }
 
-    // 2. Luo suoraan Luonnoksina ryhmälle (1RM-kilot)
+    // 2. Luo luonnokset heti (pelkät 1RM-kilot)
     const createDraftsBtn = document.getElementById('comp-create-drafts-btn');
     if (createDraftsBtn) {
       createDraftsBtn.addEventListener('click', async () => {
@@ -4923,7 +4994,7 @@
             used_workout_title: title
           });
           state.programsData = res;
-          state.movementBlocks = null; // Päivitetään käytetty-merkinnät
+          state.movementBlocks = null;
           state.composerItems = [];
           state.programsSubTab = 'inbox';
           renderCoachProgramsPanel();
@@ -4932,12 +5003,12 @@
           showToast(err.message || 'Luonnosten luonti epäonnistui.', 'error');
         } finally {
           createDraftsBtn.disabled = false;
-          createDraftsBtn.textContent = '2. Luo suoraan Luonnoksina ryhmälle (1RM-kilot)';
+          createDraftsBtn.textContent = 'Luo luonnokset heti (pelkät 1RM-kilot)';
         }
       });
     }
 
-    // 3. Kopioi tekstinä (sähköpostiin)
+    // 3. Kopioi tekstinä
     const copyTextBtn = document.getElementById('comp-copy-text-btn');
     if (copyTextBtn) {
       copyTextBtn.addEventListener('click', () => {
