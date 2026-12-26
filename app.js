@@ -4611,12 +4611,12 @@
               '<div class="small tabular" style="margin-top:6px;color:var(--tak-navy);">' + escapeHtml(setsTxt || 'Vapaa / ei sarjoja') + '</div>' +
               (b.valmentajan_ohje ? '<div class="muted small" style="margin-top:3px;">' + escapeHtml(b.valmentajan_ohje) + '</div>' : '') +
               '<div class="block-actions">' +
-                '<button type="button" class="btn btn-primary btn-sm" data-tooltip="Lisää tämä liike oikealla koottavaan harjoitukseen" title="Lisää harjoitukseen" data-add-block-to-workout="' + escapeHtml(b.block_id) + '">+ Harjoitukseen</button>' +
-                '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Muokkaa liikkeen nimeä, sarjoja, prosentteja ja ohjetta" title="Muokkaa liikeharjoitetta" data-edit-block="' + escapeHtml(b.block_id) + '">Muokkaa</button>' +
-                '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Luo uusi palikka listan loppuun +2 % kovemmilla prosenteilla" title="Kopioi seuraavaksi (+2 %)" data-clone-block="' + escapeHtml(b.block_id) + '">Kopioi (+2 %)</button>' +
-                (bIdx > 0 ? '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Siirrä ylemmäs progressiossa" title="Siirrä ylemmäs" data-move-block-up="' + escapeHtml(b.block_id) + '">↑</button>' : '') +
-                (bIdx < catBlocks.length - 1 ? '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Siirrä alemmas progressiossa" title="Siirrä alemmas" data-move-block-down="' + escapeHtml(b.block_id) + '">↓</button>' : '') +
-                '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Poista tämä liikeharjoite kirjastosta" title="Poista kirjastosta" data-delete-block="' + escapeHtml(b.block_id) + '">Poista</button>' +
+                '<button type="button" class="btn btn-primary btn-sm" data-tooltip="Lisää tämä liike oikealla koottavaan harjoitukseen" data-add-block-to-workout="' + escapeHtml(b.block_id) + '">+ Harjoitukseen</button>' +
+                '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Muokkaa liikkeen nimeä, sarjoja, prosentteja ja ohjetta" data-edit-block="' + escapeHtml(b.block_id) + '">Muokkaa</button>' +
+                '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Luo uusi palikka listan loppuun +2 % kovemmilla prosenteilla" data-clone-block="' + escapeHtml(b.block_id) + '">Kopioi (+2 %)</button>' +
+                (bIdx > 0 ? '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Siirrä ylemmäs progressiossa" data-move-block-up="' + escapeHtml(b.block_id) + '">↑</button>' : '') +
+                (bIdx < catBlocks.length - 1 ? '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Siirrä alemmas progressiossa" data-move-block-down="' + escapeHtml(b.block_id) + '">↓</button>' : '') +
+                '<button type="button" class="btn btn-secondary btn-sm" data-tooltip="Poista tämä liikeharjoite kirjastosta" data-delete-block="' + escapeHtml(b.block_id) + '">Poista</button>' +
               '</div>' +
             '</div>'
           );
