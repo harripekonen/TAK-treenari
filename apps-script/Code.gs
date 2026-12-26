@@ -32,6 +32,16 @@ const CONFIG = {
   },
   PUBLISHED_STATUS: 'Julkaistu',
   TIMEZONE: 'Europe/Helsinki',
+  SECURITY: {
+    MAX_LOGIN_FAILURES: 5,
+    LOCKOUT_SECONDS: 900,       // 15 min lukitus 5 väärän yrityksen jälkeen
+    SESSION_TTL_SECONDS: 21600, // 6 h istuntotoken (CacheServicen maksimi)
+    MAX_WRITES_PER_WINDOW: 30,  // maks. 30 kirjoitusta / 5 min / käyttäjä
+    WRITE_WINDOW_SECONDS: 300,
+    MAX_TEXT_LEN: 1000,
+    MAX_JSON_LEN: 25000,
+    MAX_REQUEST_BODY_LEN: 35000
+  },
   MAX_FIELDS: [
     'tempaus_1rm',
     'raaka_tempaus_1rm',
@@ -67,12 +77,18 @@ function doGet(e) {
       return jsonResponse_({
         ok: true,
         service: 'TAK-treenari API',
-        version: '1.1.0-poc',
+        version: '1.2.0-poc',
         timestamp: new Date().toISOString()
       });
     }
 
-    return routeRequest_(action, params);
+    // Estetään kirjautumis- ja kirjoitustoiminnot GET-pyynnöillä, jotta tunnukset
+    // tai istuntotokenit eivät koskaan päädy URL-osoitteisiin tai selainhistoriaan.
+    return jsonResponse_({
+      ok: false,
+      code: 'METHOD_NOT_ALLOWED',
+      error: 'Käytä POST-pyyntöä rajapintakutsuihin.'
+    });
   } catch (err) {
     return jsonResponse_({ ok: false, error: formatError_(err) });
   }
@@ -91,7 +107,7 @@ function doPost(e) {
       return jsonResponse_({
         ok: true,
         service: 'TAK-treenari API',
-        version: '1.1.0-poc',
+        version: '1.2.0-poc',
         timestamp: new Date().toISOString()
       });
     }
@@ -103,28 +119,102 @@ function doPost(e) {
 }
 
 function routeRequest_(action, payload) {
-  const athleteId = String(payload.athlete_id || '').trim();
-  const pinCode = String(payload.pin_koodi || '').trim();
+  const sessionToken = String(payload.session_token || '').trim();
 
-  if (!athleteId || !pinCode) {
-    return jsonResponse_({
-      ok: false,
-      code: 'AUTH_REQUIRED',
-      error: 'Syötä urheilijatunnus (athlete_id) ja PIN-koodi.'
-    });
+  if (action === 'logout') {
+    if (sessionToken) {
+      revokeSessionToken_(sessionToken);
+    }
+    return jsonResponse_({ ok: true });
   }
 
-  const user = authenticateUser_(athleteId, pinCode);
-  if (!user) {
-    return jsonResponse_({
-      ok: false,
-      code: 'AUTH_FAILED',
-      error: 'Virheellinen tunnus tai PIN-koodi.'
-    });
+  let user = null;
+  let issuedToken = '';
+
+  if (sessionToken) {
+    const sessionAthleteId = resolveSessionToken_(sessionToken);
+    if (!sessionAthleteId) {
+      return jsonResponse_({
+        ok: false,
+        code: 'SESSION_EXPIRED',
+        error: 'Istunto on vanhentunut. Kirjaudu uudelleen sisään.'
+      });
+    }
+    user = findAthleteRowById_(sessionAthleteId);
+    if (!user) {
+      revokeSessionToken_(sessionToken);
+      return jsonResponse_({
+        ok: false,
+        code: 'SESSION_EXPIRED',
+        error: 'Käyttäjätiliä ei löytynyt. Kirjaudu uudelleen sisään.'
+      });
+    }
+  } else {
+    const athleteId = String(payload.athlete_id || '').trim();
+    const pinCode = String(payload.pin_koodi || '').trim();
+
+    if (!athleteId || !pinCode) {
+      return jsonResponse_({
+        ok: false,
+        code: 'AUTH_REQUIRED',
+        error: 'Syötä urheilijatunnus (athlete_id) ja PIN-koodi.'
+      });
+    }
+
+    if (isLoginLocked_(athleteId)) {
+      return jsonResponse_({
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: 'Liian monta väärää kirjautumisyritystä. Yritä uudelleen 15 minuutin kuluttua.'
+      });
+    }
+
+    user = authenticateUser_(athleteId, pinCode);
+    if (!user) {
+      const lockedNow = recordLoginFailure_(athleteId);
+      return jsonResponse_({
+        ok: false,
+        code: lockedNow ? 'RATE_LIMITED' : 'AUTH_FAILED',
+        error: lockedNow
+          ? 'Liian monta väärää kirjautumisyritystä. Tunnus on lukittu 15 minuutiksi.'
+          : 'Virheellinen tunnus tai PIN-koodi.'
+      });
+    }
+
+    clearLoginFailures_(athleteId);
+    if (action === 'login') {
+      issuedToken = createSessionToken_(String(user.athlete_id || '').trim());
+    }
+  }
+
+  const writeActions = [
+    'saveWorkoutLog',
+    'skipWorkout',
+    'createCustomWorkout',
+    'updateMaxes',
+    'updateProfile',
+    'addPrRecord'
+  ];
+  if (writeActions.indexOf(action) !== -1) {
+    if (!checkWriteRateLimit_(String(user.athlete_id || '').trim())) {
+      return jsonResponse_({
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: 'Liian monta tallennusta lyhyessä ajassa. Odota hetki ja yritä uudelleen.'
+      });
+    }
   }
 
   switch (action) {
-    case 'login':
+    case 'login': {
+      const res = handleGetAthleteDashboard_(user);
+      if (issuedToken) {
+        res.session_token = issuedToken;
+        res.session_expires_in = CONFIG.SECURITY.SESSION_TTL_SECONDS;
+      }
+      return jsonResponse_(res);
+    }
+
     case 'getAthleteDashboard':
       return jsonResponse_(handleGetAthleteDashboard_(user));
 
@@ -159,23 +249,173 @@ function routeRequest_(action, payload) {
 }
 
 /* ============================================================================
- * 2. AUTENTIKOINTI JA KÄYTTÖOIKEUDET
+ * 2. AUTENTIKOINTI, ISTUNNOT, RATE LIMITING JA KÄYTTÖOIKEUDET
  * ============================================================================ */
 
-function authenticateUser_(athleteId, pinCode) {
+function findAthleteRowById_(athleteId) {
   const rows = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES);
-  const targetId = athleteId.toLowerCase();
-
+  const targetId = String(athleteId || '').trim().toLowerCase();
   for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    const rowId = String(row.athlete_id || '').trim().toLowerCase();
-    const rowPin = String(row.pin_koodi || '').trim();
-
-    if (rowId === targetId && rowPin === pinCode) {
-      return row;
+    const rowId = String(rows[i].athlete_id || '').trim().toLowerCase();
+    if (rowId === targetId) {
+      return rows[i];
     }
   }
   return null;
+}
+
+function authenticateUser_(athleteId, pinCode) {
+  const row = findAthleteRowById_(athleteId);
+  if (!row) return null;
+  const storedPin = String(row.pin_koodi || '').trim();
+  if (!storedPin) return null;
+  return verifyPin_(pinCode, storedPin) ? row : null;
+}
+
+function verifyPin_(inputPin, storedPin) {
+  const cleanInput = String(inputPin || '').trim();
+  const cleanStored = String(storedPin || '').trim();
+  if (!cleanInput || !cleanStored) return false;
+
+  if (cleanStored.indexOf('sha256:') === 0) {
+    const expectedHex = cleanStored.slice(7).toLowerCase();
+    const actualHex = sha256Hex_(cleanInput);
+    return constantTimeEqual_(actualHex, expectedHex);
+  }
+  return constantTimeEqual_(cleanInput, cleanStored);
+}
+
+function sha256Hex_(text) {
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    String(text),
+    Utilities.Charset.UTF_8
+  );
+  return digest.map(function (b) {
+    const unsigned = b < 0 ? b + 256 : b;
+    return (unsigned < 16 ? '0' : '') + unsigned.toString(16);
+  }).join('');
+}
+
+function constantTimeEqual_(a, b) {
+  const strA = String(a);
+  const strB = String(b);
+  const maxLen = Math.max(strA.length, strB.length);
+  let diff = strA.length ^ strB.length;
+  for (let i = 0; i < maxLen; i++) {
+    const codeA = i < strA.length ? strA.charCodeAt(i) : 0;
+    const codeB = i < strB.length ? strB.charCodeAt(i) : 0;
+    diff |= (codeA ^ codeB);
+  }
+  return diff === 0;
+}
+
+function isLoginLocked_(athleteId) {
+  const cache = CacheService.getScriptCache();
+  const key = 'AUTH_LOCK_' + String(athleteId || '').trim().toLowerCase();
+  return Boolean(cache.get(key));
+}
+
+function recordLoginFailure_(athleteId) {
+  const cache = CacheService.getScriptCache();
+  const id = String(athleteId || '').trim().toLowerCase();
+  const failKey = 'AUTH_FAIL_' + id;
+  const lockKey = 'AUTH_LOCK_' + id;
+  const count = Number(cache.get(failKey) || 0) + 1;
+  cache.put(failKey, String(count), CONFIG.SECURITY.LOCKOUT_SECONDS);
+  if (count >= CONFIG.SECURITY.MAX_LOGIN_FAILURES) {
+    cache.put(lockKey, '1', CONFIG.SECURITY.LOCKOUT_SECONDS);
+    return true;
+  }
+  return false;
+}
+
+function clearLoginFailures_(athleteId) {
+  const cache = CacheService.getScriptCache();
+  const id = String(athleteId || '').trim().toLowerCase();
+  cache.removeAll(['AUTH_FAIL_' + id, 'AUTH_LOCK_' + id]);
+}
+
+function createSessionToken_(athleteId) {
+  const raw = Utilities.getUuid() + ':' + Utilities.getUuid() + ':' + Date.now() + ':' + Math.random();
+  const token = sha256Hex_(raw);
+  const cache = CacheService.getScriptCache();
+  cache.put(
+    'SESSION_' + token,
+    JSON.stringify({ athlete_id: athleteId, created_at: Date.now() }),
+    CONFIG.SECURITY.SESSION_TTL_SECONDS
+  );
+  return token;
+}
+
+function resolveSessionToken_(token) {
+  if (!token || token.length < 32) return '';
+  const cache = CacheService.getScriptCache();
+  const raw = cache.get('SESSION_' + token);
+  if (!raw) return '';
+  try {
+    const parsed = JSON.parse(raw);
+    return String(parsed.athlete_id || '').trim();
+  } catch (e) {
+    return '';
+  }
+}
+
+function revokeSessionToken_(token) {
+  if (!token) return;
+  CacheService.getScriptCache().remove('SESSION_' + token);
+}
+
+function checkWriteRateLimit_(athleteId) {
+  const cache = CacheService.getScriptCache();
+  const key = 'WRITE_RATE_' + String(athleteId || '').trim().toLowerCase();
+  const count = Number(cache.get(key) || 0) + 1;
+  if (count > CONFIG.SECURITY.MAX_WRITES_PER_WINDOW) {
+    return false;
+  }
+  cache.put(key, String(count), CONFIG.SECURITY.WRITE_WINDOW_SECONDS);
+  return true;
+}
+
+/**
+ * Estää Google Sheets -kaavainjektion (Formula Injection) ja rajoittaa tekstikenttien pituuden.
+ * Jos teksti alkaa merkillä =, +, -, @, sarkaimella tai rivinvaihdolla, lisätään etuliite ',
+ * jolloin Sheets tallentaa arvon aina turvallisena tekstinä eikä suorita sitä kaavana.
+ */
+function sanitizeSheetText_(value, maxLen) {
+  const limit = maxLen || CONFIG.SECURITY.MAX_TEXT_LEN;
+  let s = String(value === null || value === undefined ? '' : value).trim();
+  if (s.length > limit) {
+    s = s.slice(0, limit);
+  }
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
+  return s;
+}
+
+/**
+ * Valinnainen apufunktio: aja kerran Apps Script -editorista, jos haluat muuntaa
+ * kaikki Urheilijat-välilehden selväkieliset PIN-koodit SHA-256-tiivisteiksi (sha256:...).
+ */
+function hashAllPlainPinsInSheet() {
+  const sheet = getSheetOrThrow_(CONFIG.SHEETS.ATHLETES);
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return { hashed: 0 };
+  const headers = data[0].map(function (h) { return String(h || '').trim(); });
+  const pinCol = headers.indexOf('pin_koodi');
+  if (pinCol === -1) throw new Error('Sarake pin_koodi puuttuu.');
+
+  let count = 0;
+  for (let r = 1; r < data.length; r++) {
+    const val = String(data[r][pinCol] || '').trim();
+    if (val && val.indexOf('sha256:') !== 0) {
+      sheet.getRange(r + 1, pinCol + 1).setValue('sha256:' + sha256Hex_(val));
+      count++;
+    }
+  }
+  Logger.log('Tiivistetty ' + count + ' PIN-koodia SHA-256-muotoon.');
+  return { hashed: count };
 }
 
 /**
@@ -329,7 +569,7 @@ function handleUpdateProfile_(user, payload) {
       if (!Object.prototype.hasOwnProperty.call(p, field)) return;
       const colIdx = headers.indexOf(field);
       if (colIdx !== -1) {
-        sheet.getRange(targetRowNum, colIdx + 1).setValue(String(p[field] || '').trim());
+        sheet.getRange(targetRowNum, colIdx + 1).setValue(sanitizeSheetText_(p[field]));
       }
     });
 
@@ -466,14 +706,17 @@ function handleSaveWorkoutLog_(user, payload) {
       return { ok: false, error: 'Pummien määrän tulee olla 0 tai suurempi.' };
     }
 
-    const successes = String(payload.onnistumiset_huomiot || '').trim();
-    const challenges = String(payload.haasteet_kivut || '').trim();
+    const successes = sanitizeSheetText_(payload.onnistumiset_huomiot);
+    const challenges = sanitizeSheetText_(payload.haasteet_kivut);
 
     let actualJsonStr = '';
     if (typeof payload.toteutunut_json === 'string') {
       actualJsonStr = payload.toteutunut_json;
     } else if (payload.toteutunut_json && typeof payload.toteutunut_json === 'object') {
       actualJsonStr = JSON.stringify(payload.toteutunut_json);
+    }
+    if (actualJsonStr.length > CONFIG.SECURITY.MAX_JSON_LEN) {
+      return { ok: false, error: 'Treenilokin tieto on liian suuri.' };
     }
 
     const logId = 'LOG-' + Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd-HHmmss') + '-' + myId.toUpperCase();
@@ -525,8 +768,8 @@ function handleSkipWorkout_(user, payload) {
     const skipDate = String(
       payload.suoritettu_pvm || Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd')
     ).trim();
-    const title = String(payload.title || workoutId || 'Harjoitus').trim();
-    const reason = String(payload.syy || payload.skip_reason || 'Harjoitus ohitettu').trim();
+    const title = sanitizeSheetText_(payload.title || workoutId || 'Harjoitus', 200);
+    const reason = sanitizeSheetText_(payload.syy || payload.skip_reason || 'Harjoitus ohitettu', 500);
 
     if (!workoutId) {
       return { ok: false, error: 'Puuttuva workout_id.' };
@@ -556,7 +799,7 @@ function handleSkipWorkout_(user, payload) {
       vireystila_1_5: '',
       rpe_1_10: '',
       pummit_kpl: 0,
-      onnistumiset_huomiot: 'Harjoitus ohitettu: ' + reason,
+      onnistumiset_huomiot: sanitizeSheetText_('Harjoitus ohitettu: ' + reason, 600),
       haasteet_kivut: '',
       toteutunut_json: JSON.stringify(actualObj)
     };
@@ -600,6 +843,9 @@ function handleCreateCustomWorkout_(user, payload) {
 
     let treeniObj = null;
     if (typeof payload.treeni_json === 'string') {
+      if (payload.treeni_json.length > CONFIG.SECURITY.MAX_JSON_LEN) {
+        return { ok: false, error: 'Harjoituksen sisältö on liian suuri.' };
+      }
       treeniObj = JSON.parse(payload.treeni_json);
     } else if (payload.treeni && typeof payload.treeni === 'object') {
       treeniObj = payload.treeni;
@@ -608,10 +854,18 @@ function handleCreateCustomWorkout_(user, payload) {
     if (!treeniObj || !Array.isArray(treeniObj.exercises) || !treeniObj.exercises.length) {
       return { ok: false, error: 'Lisää harjoitukseen vähintään yksi liike.' };
     }
+    if (treeniObj.exercises.length > 20) {
+      return { ok: false, error: 'Harjoituksessa voi olla enintään 20 liikettä.' };
+    }
+
+    const serializedWorkout = JSON.stringify(treeniObj);
+    if (serializedWorkout.length > CONFIG.SECURITY.MAX_JSON_LEN) {
+      return { ok: false, error: 'Harjoituksen sisältö on liian suuri.' };
+    }
 
     const stamp = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd-HHmm');
     const workoutId = 'OMA-' + stamp + '-' + targetId.toUpperCase();
-    const aiNotes = String(payload.ai_muutokset || '').trim();
+    const aiNotes = sanitizeSheetText_(payload.ai_muutokset);
 
     const sheet = getSheetOrThrow_(CONFIG.SHEETS.WORKOUTS);
     const headers = getHeaders_(sheet);
@@ -623,7 +877,7 @@ function handleCreateCustomWorkout_(user, payload) {
       suunniteltu_pvm: '',
       tila: CONFIG.PUBLISHED_STATUS,
       ai_muutokset: aiNotes,
-      treeni_json: JSON.stringify(treeniObj)
+      treeni_json: serializedWorkout
     };
 
     const orderedRow = headers.map(function (h) {
@@ -698,7 +952,7 @@ function handleUpdateMaxes_(user, payload) {
     const recordDate = String(
       payload.pvm || Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd')
     ).trim();
-    const recordNote = String(payload.huomio || 'Päivitetty profiilista').trim();
+    const recordNote = sanitizeSheetText_(payload.huomio || 'Päivitetty profiilista', 300);
     const changedMaxes = [];
 
     CONFIG.MAX_FIELDS.forEach(function (field) {
@@ -755,13 +1009,13 @@ function handleAddPrRecord_(user, payload) {
 
   try {
     const myId = String(user.athlete_id || '').trim();
-    const liike = String(payload.liike || '').trim();
-    const toistot = String(payload.toistot || '1RM').trim().toUpperCase();
+    const liike = sanitizeSheetText_(payload.liike, 100);
+    const toistot = sanitizeSheetText_(payload.toistot || '1RM', 20).toUpperCase();
     const tulosKg = Number(String(payload.tulos_kg || '').replace(',', '.'));
     const pvm = String(
       payload.pvm || Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd')
     ).trim();
-    const huomio = String(payload.huomio || '').trim();
+    const huomio = sanitizeSheetText_(payload.huomio, 300);
 
     if (!liike) {
       return { ok: false, error: 'Valitse tai syötä liike.' };
@@ -1264,6 +1518,9 @@ function parseRequestBody_(e) {
   }
   const raw = String(e.postData.contents || '').trim();
   if (!raw) return {};
+  if (raw.length > CONFIG.SECURITY.MAX_REQUEST_BODY_LEN) {
+    throw new Error('Pyyntö on liian suuri.');
+  }
   return JSON.parse(raw);
 }
 
