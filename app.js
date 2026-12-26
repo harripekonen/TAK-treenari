@@ -3300,31 +3300,170 @@
     );
   }
 
+  function parsePrDateMs(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return NaN;
+    // ISO YYYY-MM-DD
+    const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (iso) {
+      return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+    }
+    // Finnish DD.MM.YYYY
+    const fi = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+    if (fi) {
+      return Date.UTC(Number(fi[3]), Number(fi[2]) - 1, Number(fi[1]));
+    }
+    const parsed = Date.parse(s);
+    return isNaN(parsed) ? NaN : parsed;
+  }
+
   function renderPrSparklineHtml(title, points) {
-    const w = 360;
-    const h = 100;
-    const padX = 24;
-    const padY = 18;
-    const values = points.map((p) => Number(p.tulos_kg));
+    const w = 640;
+    const h = 158;
+    const padLeft = 34;
+    const padRight = 28;
+    const padTop = 24;
+    const padBottom = 28;
+    const plotW = w - padLeft - padRight;
+    const plotH = h - padTop - padBottom;
+
+    // Järjestä pisteet aikajärjestykseen
+    const sorted = points
+      .map((p, i) => ({
+        kg: Number(p.tulos_kg),
+        pvm: p.pvm,
+        ts: parsePrDateMs(p.pvm),
+        origIdx: i
+      }))
+      .sort((a, b) => {
+        if (!isNaN(a.ts) && !isNaN(b.ts) && a.ts !== b.ts) return a.ts - b.ts;
+        return a.origIdx - b.origIdx;
+      });
+
+    const values = sorted.map((p) => p.kg);
     const minVal = Math.min.apply(null, values);
     const maxVal = Math.max.apply(null, values);
     const span = Math.max(1, maxVal - minVal);
     const totalDiff = Math.round((values[values.length - 1] - values[0]) * 10) / 10;
 
-    const coords = points.map((p, idx) => {
-      const x = padX + (idx / (points.length - 1)) * (w - padX * 2);
-      const y = h - padY - ((Number(p.tulos_kg) - minVal) / span) * (h - padY * 2);
-      return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, kg: p.tulos_kg, pvm: p.pvm };
+    const validTs = sorted.every((p) => !isNaN(p.ts));
+    const minTs = validTs ? sorted[0].ts : 0;
+    const maxTs = validTs ? sorted[sorted.length - 1].ts : 0;
+    const timeSpan = maxTs - minTs;
+    const useTimeScale = validTs && timeSpan > 0;
+
+    const coords = sorted.map((p, idx) => {
+      const tRatio = useTimeScale
+        ? (p.ts - minTs) / timeSpan
+        : idx / Math.max(1, sorted.length - 1);
+      const x = padLeft + tRatio * plotW;
+      const y = padTop + plotH - ((p.kg - minVal) / span) * plotH;
+      return {
+        x: Math.round(x * 10) / 10,
+        y: Math.round(y * 10) / 10,
+        kg: p.kg,
+        pvm: p.pvm,
+        ts: p.ts
+      };
     });
 
+    // Aikaruudukko x-akselille (vuodet tai kuukaudet)
+    let timeGridSvg = '';
+    if (useTimeScale) {
+      const dayMs = 86400000;
+      const totalDays = timeSpan / dayMs;
+      const ticks = [];
+      if (totalDays > 420) {
+        const startYear = new Date(minTs).getUTCFullYear();
+        const endYear = new Date(maxTs).getUTCFullYear();
+        for (let yr = startYear + 1; yr <= endYear; yr++) {
+          const t = Date.UTC(yr, 0, 1);
+          if (t > minTs && t < maxTs) {
+            ticks.push({ ts: t, label: String(yr) });
+          }
+        }
+      } else if (totalDays > 65) {
+        const dStart = new Date(minTs);
+        let yr = dStart.getUTCFullYear();
+        let mo = dStart.getUTCMonth() + 1;
+        const step = totalDays > 220 ? 3 : 1;
+        while (true) {
+          if (mo >= 12) {
+            yr += Math.floor(mo / 12);
+            mo = mo % 12;
+          }
+          const t = Date.UTC(yr, mo, 1);
+          if (t >= maxTs) break;
+          if (t > minTs) {
+            ticks.push({ ts: t, label: (mo + 1) + '/' + String(yr).slice(-2) });
+          }
+          mo += step;
+        }
+      } else {
+        const midTs = Math.round((minTs + maxTs) / 2);
+        const midDate = new Date(midTs);
+        ticks.push({
+          ts: midTs,
+          label: midDate.getUTCDate() + '.' + (midDate.getUTCMonth() + 1) + '.'
+        });
+      }
+
+      timeGridSvg = ticks
+        .map((tk) => {
+          const tx = Math.round((padLeft + ((tk.ts - minTs) / timeSpan) * plotW) * 10) / 10;
+          if (tx < padLeft + 24 || tx > w - padRight - 24) return '';
+          return (
+            '<line x1="' + tx + '" y1="' + padTop + '" x2="' + tx + '" y2="' + (padTop + plotH) + '" stroke="#DCE3EC" stroke-width="1" stroke-dasharray="3 3"/>' +
+            '<text x="' + tx + '" y="' + (h - 7) + '" text-anchor="middle" font-size="10" fill="#64748B">' + escapeHtml(tk.label) + '</text>'
+          );
+        })
+        .join('');
+    }
+
+    // Vaakasuuntaiset apuviivat (min & max) + akselilinjat
+    const baseAxisY = padTop + plotH;
+    const refLinesSvg =
+      '<line x1="' + padLeft + '" y1="' + padTop + '" x2="' + (w - padRight) + '" y2="' + padTop + '" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2 3"/>' +
+      '<line x1="' + padLeft + '" y1="' + baseAxisY + '" x2="' + (w - padRight) + '" y2="' + baseAxisY + '" stroke="#CBD5E1" stroke-width="1"/>';
+
     const polyPoints = coords.map((c) => c.x + ',' + c.y).join(' ');
+    const areaPoints =
+      coords[0].x + ',' + baseAxisY + ' ' +
+      polyPoints + ' ' +
+      coords[coords.length - 1].x + ',' + baseAxisY;
+
+    // Pisteet ja kilolabelit törmäyksenestolla (lähekkäiset päivämäärät porrastetaan)
+    const placedLabels = [];
     const circles = coords
-      .map((c) =>
-        '<circle cx="' + c.x + '" cy="' + c.y + '" r="4.5" fill="#C42829" stroke="#FFFFFF" stroke-width="2">' +
-          '<title>' + escapeHtml(formatDateFi(c.pvm)) + ': ' + escapeHtml(String(c.kg)) + ' kg</title>' +
-        '</circle>' +
-        '<text x="' + c.x + '" y="' + (c.y - 8) + '" text-anchor="middle" font-size="10" font-weight="700" fill="#112236">' + escapeHtml(String(c.kg)) + '</text>'
-      )
+      .map((c, idx) => {
+        let labelY = c.y - 9;
+        let labelX = c.x;
+        let anchor = 'middle';
+        if (idx === 0) anchor = 'start';
+        if (idx === coords.length - 1) anchor = 'end';
+
+        const collidesAbove = placedLabels.some(
+          (pl) => Math.abs(pl.x - labelX) < 26 && Math.abs(pl.y - labelY) < 13
+        );
+        if (collidesAbove) {
+          const altY = c.y + 16;
+          if (altY <= baseAxisY + 4) {
+            labelY = altY;
+          } else {
+            labelY = c.y - 20;
+          }
+        }
+        placedLabels.push({ x: labelX, y: labelY });
+
+        return (
+          '<circle cx="' + c.x + '" cy="' + c.y + '" r="4.5" fill="#C42829" stroke="#FFFFFF" stroke-width="2">' +
+            '<title>' + escapeHtml(formatDateFi(c.pvm)) + ': ' + escapeHtml(String(c.kg)) + ' kg</title>' +
+          '</circle>' +
+          '<text x="' + labelX + '" y="' + labelY + '" text-anchor="' + anchor + '" font-size="11" font-weight="700" fill="#112236" paint-order="stroke" stroke="#F8FAFC" stroke-width="3">' +
+            escapeHtml(String(c.kg)) +
+          '</text>'
+        );
+      })
       .join('');
 
     return (
@@ -3333,13 +3472,17 @@
           '<strong>' + escapeHtml(title) + '</strong>' +
           '<span class="badge badge-green">' + escapeHtml(String(values[0])) + ' kg → ' + escapeHtml(String(values[values.length - 1])) + ' kg (' + (totalDiff >= 0 ? '+' : '') + totalDiff + ' kg)</span>' +
         '</div>' +
-        '<svg class="pr-chart-svg" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="' + escapeHtml(title) + ' kehitys">' +
+        '<svg class="pr-chart-svg" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="' + escapeHtml(title) + ' kehitys aikajanalla">' +
+          refLinesSvg +
+          timeGridSvg +
+          '<polygon fill="rgba(17, 34, 54, 0.06)" points="' + areaPoints + '"/>' +
           '<polyline fill="none" stroke="#112236" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="' + polyPoints + '"/>' +
           circles +
         '</svg>' +
-        '<div style="display:flex;justify-content:space-between;font-size:0.74rem;color:var(--ink-muted);" class="tabular">' +
-          '<span>' + escapeHtml(formatDateFi(points[0].pvm)) + '</span>' +
-          '<span>' + escapeHtml(formatDateFi(points[points.length - 1].pvm)) + '</span>' +
+        '<div style="display:flex;justify-content:space-between;font-size:0.76rem;color:var(--ink-muted);" class="tabular">' +
+          '<span>' + escapeHtml(formatDateFi(sorted[0].pvm)) + '</span>' +
+          '<span class="muted" style="font-size:0.72rem;">Aikaskaalattu (x-akseli = aika)</span>' +
+          '<span>' + escapeHtml(formatDateFi(sorted[sorted.length - 1].pvm)) + '</span>' +
         '</div>' +
       '</div>'
     );
