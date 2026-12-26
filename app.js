@@ -1090,6 +1090,38 @@
    * 5. URHEILIJA: AKTIIVISET TREENIT & KIRJAUSLOMAKE
    * ========================================================================== */
 
+  const SQUAT_PROGRAM_LIST = [
+    { id: '10', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: '15 kyykkyä', sets: [{ reps: '6', pct: '80%', pctNum: 80 }, { reps: '5', pct: '82%', pctNum: 82 }, { reps: '4', pct: '84%', pctNum: 84 }] },
+    { id: '11', lift: 'Etukyykky', ref_max: 'etukyykky_1rm', note: '11 kyykkyä', sets: [{ reps: '4', pct: '84%', pctNum: 84 }, { reps: '3', pct: '86%', pctNum: 86 }, { reps: '2', pct: '88%', pctNum: 88 }, { reps: '2', pct: '88%', pctNum: 88 }] },
+    { id: '12', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: 'KEVENNETTY', sets: [{ reps: '2', pct: '80%', pctNum: 80 }, { reps: '1', pct: '85%', pctNum: 85 }, { reps: '1', pct: '89%', pctNum: 89 }, { reps: '1', pct: '92%', pctNum: 92 }] },
+    { id: '13', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: '13 kyykkyä', sets: [{ reps: '5', pct: '83%', pctNum: 83 }, { reps: '4', pct: '83%', pctNum: 83 }, { reps: '4', pct: '85%', pctNum: 85 }] },
+    { id: '14', lift: 'Etukyykky', ref_max: 'etukyykky_1rm', note: '10 kyykkyä', sets: [{ reps: '3', pct: '86%', pctNum: 86 }, { reps: '3', pct: '87%', pctNum: 87 }, { reps: '2', pct: '88%', pctNum: 88 }, { reps: '2', pct: '89%', pctNum: 89 }] },
+    { id: '15', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: '12 kyykkyä (84%×5 noin vitosenkka)', sets: [{ reps: '5', pct: '84%', pctNum: 84 }, { reps: '4', pct: '83%', pctNum: 83 }, { reps: '3', pct: '85%', pctNum: 85 }] },
+    { id: '16', lift: 'Etukyykky IK', ref_max: 'etukyykky_1rm', note: '% IK maksimista (etukyykky)', sets: [{ reps: '4', pct: '81%', pctNum: 81 }, { reps: '4', pct: '82%', pctNum: 82 }, { reps: '3', pct: '84%', pctNum: 84 }, { reps: '2', pct: '86%', pctNum: 86 }] },
+    { id: '17', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: '11 kyykkyä', sets: [{ reps: '4', pct: '86%', pctNum: 86 }, { reps: '3', pct: '87%', pctNum: 87 }, { reps: '4', pct: '85%', pctNum: 85 }] },
+    { id: '18', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: 'KEVENNETTY', sets: [{ reps: '2', pct: '81%', pctNum: 81 }, { reps: '1', pct: '86%', pctNum: 86 }, { reps: '1', pct: '90%', pctNum: 90 }, { reps: '1', pct: '93%', pctNum: 93 }] },
+    { id: '19', lift: 'Etukyykky', ref_max: 'etukyykky_1rm', note: '9 kyykkyä', sets: [{ reps: '3', pct: '87%', pctNum: 87 }, { reps: '3', pct: '88%', pctNum: 88 }, { reps: '2', pct: '89%', pctNum: 89 }, { reps: '1', pct: '91%', pctNum: 91 }] },
+    { id: '20', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: '10 kyykkyä', sets: [{ reps: '4', pct: '86–87%', pctNum: 86.5 }, { reps: '3', pct: '87%', pctNum: 87 }, { reps: '3', pct: '87%', pctNum: 87 }] },
+    { id: '21', lift: 'Etukyykky', ref_max: 'etukyykky_1rm', note: '8 kyykkyä', sets: [{ reps: '3', pct: '87%', pctNum: 87 }, { reps: '2', pct: '90–91%', pctNum: 90.5 }, { reps: '1', pct: '92%', pctNum: 92 }, { reps: '2', pct: '88–89%', pctNum: 88.5 }] },
+    { id: '22', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: '9 kyykkyä', sets: [{ reps: '3', pct: '86%', pctNum: 86 }, { reps: '3', pct: '88%', pctNum: 88 }, { reps: '3', pct: '87–88%', pctNum: 87.5 }] },
+    { id: '23', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: 'KEVENNETTY', sets: [{ reps: '2', pct: '80%', pctNum: 80 }, { reps: '1', pct: '84%', pctNum: 84 }, { reps: '1', pct: '87%', pctNum: 87 }, { reps: '1', pct: '90%', pctNum: 90 }] },
+    { id: '24', lift: 'Etukyykky', ref_max: 'etukyykky_1rm', note: '7 kyykkyä', sets: [{ reps: '2', pct: '88%', pctNum: 88 }, { reps: '2', pct: '91%', pctNum: 91 }, { reps: '1', pct: '93%', pctNum: 93 }, { reps: '2', pct: '89%', pctNum: 89 }] },
+    { id: '25', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: '8 kyykkyä', sets: [{ reps: '3', pct: '86%', pctNum: 86 }, { reps: '3', pct: '88%', pctNum: 88 }, { reps: '2', pct: '90%', pctNum: 90 }] },
+    { id: '26', lift: 'Etukyykky', ref_max: 'etukyykky_1rm', note: '6 kyykkyä', sets: [{ reps: '2', pct: '88%', pctNum: 88 }, { reps: '2', pct: '92%', pctNum: 92 }, { reps: '1', pct: '93%', pctNum: 93 }, { reps: '1', pct: '94%', pctNum: 94 }] },
+    { id: '27', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: 'KEVENNETTY, jos maistuu nouse 100%', sets: [{ reps: '2', pct: '80%', pctNum: 80 }, { reps: '1', pct: '85%', pctNum: 85 }, { reps: '1', pct: '88%', pctNum: 88 }, { reps: '1', pct: '90–91%', pctNum: 90.5 }] },
+    { id: '28', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: '7 kyykkyä', sets: [{ reps: '2', pct: '87%', pctNum: 87 }, { reps: '2', pct: '91%', pctNum: 91 }, { reps: '1', pct: '93%', pctNum: 93 }, { reps: '2', pct: '89%', pctNum: 89 }] },
+    { id: '29', lift: 'Etukyykky', ref_max: 'etukyykky_1rm', note: '6 kyykkyä', sets: [{ reps: '2', pct: '76–79%', pctNum: 78 }, { reps: '1', pct: '83–85%', pctNum: 84 }, { reps: '1', pct: '90–92%', pctNum: 91 }, { reps: '1', pct: '94–96%', pctNum: 95 }, { reps: '1', pct: '101%', pctNum: 101 }] },
+    { id: '30', lift: 'Takakyykky', ref_max: 'takakyykky_1rm', note: '6 kyykkyä', sets: [{ reps: '2', pct: '83–84%', pctNum: 83.5 }, { reps: '1', pct: '90–91%', pctNum: 90.5 }, { reps: '1', pct: '94–96%', pctNum: 95 }, { reps: '1', pct: '101%', pctNum: 101 }] }
+  ];
+
+  function getSquatProgramItem(id) {
+    return SQUAT_PROGRAM_LIST.find((x) => x.id === String(id)) || null;
+  }
+
+  function isSquatPickerExercise(ex) {
+    return Boolean(ex && (ex.squat_program_picker || /erillisen ohjelman/i.test(String(ex.name || ''))));
+  }
+
   function renderWorkoutsPanel() {
     const container = document.getElementById('panel-workouts');
     const orderedWorkouts = orderWorkoutsWithCustomSlots(state.workouts);
@@ -1135,11 +1167,17 @@
     };
     const exercises = Array.isArray(workoutData.exercises) ? workoutData.exercises : [];
     const draft = getOrCreateWorkoutDraft(activeWorkout.workout_id, exercises);
+    const hasCompToggle = Boolean(workoutData.competition_toggle);
+    const isCompeting = hasCompToggle ? (draft._competing !== false) : false;
+    const isExVisible = (ex) => !(hasCompToggle && isCompeting && ex.only_non_competitors);
 
     let totalSets = 0;
     let doneSets = 0;
     let skippedSets = 0;
-    exercises.forEach((_, exIdx) => {
+    let visibleExCount = 0;
+    exercises.forEach((ex, exIdx) => {
+      if (!isExVisible(ex)) return;
+      visibleExCount++;
       (draft[exIdx] || []).forEach((s) => {
         totalSets++;
         if (s.done) doneSets++;
@@ -1175,7 +1213,7 @@
         '</div>' +
         '<div class="workout-hero-meta tabular">' +
           '<span>Tunnus: ' + escapeHtml(activeWorkout.workout_id) + '</span>' +
-          '<span>Liikkeitä: ' + exercises.length + '</span>' +
+          '<span>Liikkeitä: ' + visibleExCount + '</span>' +
         '</div>' +
         '<div class="progress-wrap">' +
           '<div class="progress-labels tabular">' +
@@ -1185,6 +1223,18 @@
           '<div class="progress-track"><div class="progress-fill" style="width:' + pctDone + '%"></div></div>' +
         '</div>' +
       '</article>';
+
+    // Kisaan / En kisaa -valitsin (esim. Harjoitus 11.1.)
+    if (hasCompToggle) {
+      html +=
+        '<section class="card" style="padding:12px 14px;border-left:4px solid var(--tak-navy);">' +
+          '<div style="font-size:0.84rem;font-weight:700;color:var(--tak-navy);margin-bottom:8px;">Osallistutko 9.1. kisaan?</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+            '<button type="button" class="btn btn-sm ' + (isCompeting ? 'btn-primary' : 'btn-secondary') + '" data-competition-toggle="yes">Kyllä – nostan kisassa (vain Sikakyykky)</button>' +
+            '<button type="button" class="btn btn-sm ' + (!isCompeting ? 'btn-primary' : 'btn-secondary') + '" data-competition-toggle="no">En kisaa (koko treeni + Sikakyykky)</button>' +
+          '</div>' +
+        '</section>';
+    }
 
     // Korostettu AI-muutokset -yhteenveto
     if (activeWorkout.ai_muutokset) {
@@ -1207,24 +1257,55 @@
       '</div>';
 
     // Liikekortit
+    let displayOrder = 0;
     exercises.forEach((ex, exIdx) => {
-      const refLabel = ex.ref_max ? formatLiftName(ex.ref_max) : '';
-      const refMaxVal = ex.ref_max && state.user[ex.ref_max] ? state.user[ex.ref_max] + ' kg' : '';
+      if (!isExVisible(ex)) return;
+      displayOrder++;
+      const hasSquatPicker = isSquatPickerExercise(ex);
+      const selectedSquatId = draft._squatSelection && draft._squatSelection[exIdx] ? draft._squatSelection[exIdx] : '';
+      const selectedSquat = selectedSquatId ? getSquatProgramItem(selectedSquatId) : null;
+      const effRefMax = selectedSquat ? selectedSquat.ref_max : ex.ref_max;
+      const refLabel = effRefMax ? formatLiftName(effRefMax) : '';
+      const refMaxVal = effRefMax && state.user[effRefMax] ? state.user[effRefMax] + ' kg' : '';
       const exSets = draft[exIdx] || [];
+      const displayName = selectedSquat
+        ? ('Kyykky #' + selectedSquat.id + ': ' + selectedSquat.lift + (selectedSquat.note ? ' (' + selectedSquat.note + ')' : ''))
+        : (ex.name || 'Liike');
 
       html +=
         '<section class="exercise-card">' +
           '<div class="exercise-header">' +
             '<div class="exercise-title-group">' +
-              '<span class="exercise-order">' + escapeHtml(String(ex.order || exIdx + 1)) + '</span>' +
+              '<span class="exercise-order">' + escapeHtml(String(hasCompToggle ? displayOrder : (ex.order || exIdx + 1))) + '</span>' +
               '<div>' +
-                '<h3 class="exercise-name">' + escapeHtml(ex.name || 'Liike') + '</h3>' +
+                '<h3 class="exercise-name">' + escapeHtml(displayName) + '</h3>' +
                 (refLabel
                   ? '<p class="exercise-ref tabular">Viitemaksimi: ' + escapeHtml(refLabel) + (refMaxVal ? ' (' + escapeHtml(refMaxVal) + ')' : '') + '</p>'
                   : '') +
               '</div>' +
             '</div>' +
           '</div>';
+
+      if (hasSquatPicker) {
+        const squatOpts = SQUAT_PROGRAM_LIST.map((item) => {
+          const setsTxt = item.sets.map((st) => st.pct + '×' + st.reps).join(', ');
+          const sel = selectedSquatId === item.id ? ' selected' : '';
+          return (
+            '<option value="' + item.id + '"' + sel + '>' +
+              item.id + '. ' + escapeHtml(item.lift) + ' — ' + escapeHtml(setsTxt) + (item.note ? ' (' + escapeHtml(item.note) + ')' : '') +
+            '</option>'
+          );
+        }).join('');
+
+        html +=
+          '<div class="field" style="margin:8px 0 10px;padding:10px 12px;background:var(--bg-inset);border-radius:var(--radius-sm);">' +
+            '<label for="squat-picker-' + exIdx + '" style="font-weight:700;color:var(--tak-navy);">Valitse kyykkyohjelman harjoitus (10–30)</label>' +
+            '<select id="squat-picker-' + exIdx + '" data-squat-picker="' + exIdx + '">' +
+              '<option value="">Valitse vuorossa oleva etu- tai takakyykky…</option>' +
+              squatOpts +
+            '</select>' +
+          '</div>';
+      }
 
       if (ex.coach_note || ex.ai_note) {
         html += '<div class="note-stack">';
@@ -2183,6 +2264,43 @@
       });
     });
 
+    // Kisaan / En kisaa -valitsin (esim. Harjoitus 11.1.)
+    document.querySelectorAll('[data-competition-toggle]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        draft._competing = btn.getAttribute('data-competition-toggle') === 'yes';
+        saveDraft();
+        renderWorkoutsPanel();
+      });
+    });
+
+    // Erillisen kyykkyohjelman (10–30) valitsin
+    document.querySelectorAll('[data-squat-picker]').forEach((sel) => {
+      sel.addEventListener('change', function () {
+        const exIdx = Number(sel.getAttribute('data-squat-picker'));
+        const item = getSquatProgramItem(sel.value);
+        if (!item) return;
+        const baseMax = Number((state.user && state.user[item.ref_max]) || 0);
+        draft[exIdx] = item.sets.map((st) => {
+          const w = baseMax > 0 ? String(Math.round((baseMax * st.pctNum) / 100)) : '';
+          return {
+            reps: st.reps,
+            pct: st.pct,
+            weight_kg: w,
+            planned_reps: st.reps,
+            planned_weight_kg: w,
+            done: false,
+            skipped: false,
+            extra: false
+          };
+        });
+        if (!draft._squatSelection) draft._squatSelection = {};
+        draft._squatSelection[exIdx] = item.id;
+        saveDraft();
+        renderWorkoutsPanel();
+        showToast('Valittu kyykky #' + item.id + ' (' + item.lift + ') — kilot laskettu 1RM:stä!', 'success');
+      });
+    });
+
     // Sarjan kuittaus tehdyksi
     document.querySelectorAll('[data-toggle-set]').forEach((btn) => {
       btn.addEventListener('click', function () {
@@ -2369,29 +2487,41 @@
         saveBtn.textContent = 'Tallennetaan…';
 
         const exercises = Array.isArray(workoutData.exercises) ? workoutData.exercises : [];
+        const hasCompToggle = Boolean(workoutData.competition_toggle);
+        const isCompeting = hasCompToggle ? (draft._competing !== false) : false;
         let completedSets = 0;
         let totalSets = 0;
         let skippedSets = 0;
 
-        const actualExercises = exercises.map((ex, exIdx) => ({
-          order: ex.order || exIdx + 1,
-          name: ex.name,
-          sets: (draft[exIdx] || []).map((s) => {
-            totalSets++;
-            if (s.done) completedSets++;
-            if (s.skipped) skippedSets++;
-            return {
-              reps: s.reps,
-              pct: s.pct,
-              weight_kg: s.weight_kg,
-              planned_reps: s.planned_reps,
-              planned_weight_kg: s.planned_weight_kg,
-              done: Boolean(s.done),
-              skipped: Boolean(s.skipped),
-              extra: Boolean(s.extra)
-            };
-          })
-        }));
+        const actualExercises = [];
+        exercises.forEach((ex, exIdx) => {
+          if (hasCompToggle && isCompeting && ex.only_non_competitors) return;
+          const selSquatId = draft._squatSelection && draft._squatSelection[exIdx] ? draft._squatSelection[exIdx] : '';
+          const selSquat = selSquatId ? getSquatProgramItem(selSquatId) : null;
+          const loggedName = selSquat
+            ? ('Kyykky #' + selSquat.id + ': ' + selSquat.lift + (selSquat.note ? ' (' + selSquat.note + ')' : ''))
+            : ex.name;
+
+          actualExercises.push({
+            order: ex.order || exIdx + 1,
+            name: loggedName,
+            sets: (draft[exIdx] || []).map((s) => {
+              totalSets++;
+              if (s.done) completedSets++;
+              if (s.skipped) skippedSets++;
+              return {
+                reps: s.reps,
+                pct: s.pct,
+                weight_kg: s.weight_kg,
+                planned_reps: s.planned_reps,
+                planned_weight_kg: s.planned_weight_kg,
+                done: Boolean(s.done),
+                skipped: Boolean(s.skipped),
+                extra: Boolean(s.extra)
+              };
+            })
+          });
+        });
 
         const actualPayload = {
           title: workoutData.title || activeWorkout.workout_id,
