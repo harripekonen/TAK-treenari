@@ -22,7 +22,8 @@ const CONFIG = {
     PROGRAMS: 'Runko_Ohjelmat',
     WORKOUTS: 'Yksiloidyt_Treenit',
     LOGS: 'Treenilokit',
-    PR_HISTORY: 'Ennatyshistoria'
+    PR_HISTORY: 'Ennatyshistoria',
+    BLOCKS: 'Liikeohjelmat'
   },
   GMAIL: {
     SOURCE_LABEL: 'TAK/Ohjelmat',
@@ -200,7 +201,10 @@ function routeRequest_(action, payload) {
     'syncGmailPrograms',
     'dismissProgram',
     'importDraftWorkouts',
-    'updateDraftStatus'
+    'updateDraftStatus',
+    'saveMovementBlock',
+    'deleteMovementBlock',
+    'saveComposedProgram'
   ];
   if (writeActions.indexOf(action) !== -1) {
     if (!checkWriteRateLimit_(String(user.athlete_id || '').trim())) {
@@ -266,6 +270,18 @@ function routeRequest_(action, payload) {
 
     case 'updateDraftStatus':
       return jsonResponse_(handleUpdateDraftStatus_(user, payload));
+
+    case 'getMovementBlocks':
+      return jsonResponse_(handleGetMovementBlocks_(user));
+
+    case 'saveMovementBlock':
+      return jsonResponse_(handleSaveMovementBlock_(user, payload));
+
+    case 'deleteMovementBlock':
+      return jsonResponse_(handleDeleteMovementBlock_(user, payload));
+
+    case 'saveComposedProgram':
+      return jsonResponse_(handleSaveComposedProgram_(user, payload));
 
     case 'getCoachDashboard':
       return jsonResponse_(handleGetCoachDashboard_(user));
@@ -1720,6 +1736,10 @@ function handleImportDraftWorkouts_(user, payload) {
       }
     }
 
+    if (Array.isArray(payload.used_block_ids) && payload.used_block_ids.length) {
+      markBlocksAsUsed_(payload.used_block_ids, sanitizeSheetText_(payload.used_workout_title || 'Koostettu harjoitus', 80));
+    }
+
     const res = handleGetProgramsAndDrafts_(user);
     res.created = createdCount;
     return res;
@@ -1774,6 +1794,210 @@ function handleUpdateDraftStatus_(user, payload) {
 
     const res = handleGetProgramsAndDrafts_(user);
     res.updated = updatedCount;
+    return res;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ============================================================================
+ * 4B. LIIKEOHJELMAT & HARJOITUSTEN KOOSTAJA (KOKEILUNÄKYMÄ)
+ * ============================================================================ */
+
+function getOrCreateBlocksSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(CONFIG.SHEETS.BLOCKS);
+  if (!sheet) {
+    sheet = ss.insertSheet(CONFIG.SHEETS.BLOCKS);
+    sheet.appendRow([
+      'block_id', 'kategoria', 'jarjestys', 'nimi', 'ref_max',
+      'kuormitus', 'valmentajan_ohje', 'sarjat_json', 'kaytetty_harjoituksessa'
+    ]);
+  }
+  return sheet;
+}
+
+function handleGetMovementBlocks_(user) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Liikeohjelmat edellyttävät valmentaja- tai ylläpitäjäroolia.' };
+  }
+  const rows = readOptionalSheetAsObjects_(CONFIG.SHEETS.BLOCKS);
+  const blocks = rows.map(function (r) {
+    let sets = [];
+    try {
+      const parsed = JSON.parse(String(r.sarjat_json || '[]'));
+      if (Array.isArray(parsed)) sets = parsed;
+    } catch (e) {
+      sets = [];
+    }
+    return {
+      block_id: String(r.block_id || '').trim(),
+      kategoria: String(r.kategoria || 'Muut').trim(),
+      jarjestys: Number(r.jarjestys) || 0,
+      nimi: String(r.nimi || '').trim(),
+      ref_max: String(r.ref_max || '').trim(),
+      kuormitus: String(r.kuormitus || 'Normaali').trim(),
+      valmentajan_ohje: String(r.valmentajan_ohje || '').trim(),
+      sets: sets,
+      kaytetty_harjoituksessa: String(r.kaytetty_harjoituksessa || '').trim()
+    };
+  });
+  return { ok: true, blocks: blocks };
+}
+
+function handleSaveMovementBlock_(user, payload) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Vain valmentaja tai ylläpitäjä voi tallentaa liikeohjelmia.' };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const b = payload.block && typeof payload.block === 'object' ? payload.block : payload;
+    const kategoria = sanitizeSheetText_(b.kategoria || 'Tempaus', 60);
+    const nimi = sanitizeSheetText_(b.nimi || '', 120);
+    if (!nimi) return { ok: false, error: 'Syötä liikkeen nimi.' };
+
+    const sets = Array.isArray(b.sets) ? b.sets : [];
+    const setsJson = JSON.stringify(sets);
+    if (setsJson.length > CONFIG.SECURITY.MAX_JSON_LEN) {
+      return { ok: false, error: 'Sarjojen tieto on liian suuri.' };
+    }
+
+    const sheet = getOrCreateBlocksSheet_();
+    const data = sheet.getDataRange().getValues();
+    const headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const idCol = headers.indexOf('block_id');
+    const blockId = String(b.block_id || '').trim() ||
+      ('BLK-' + Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd-HHmmss'));
+
+    const rowData = {
+      block_id: blockId,
+      kategoria: kategoria,
+      jarjestys: Number(b.jarjestys) || 1,
+      nimi: nimi,
+      ref_max: sanitizeSheetText_(b.ref_max || '', 40),
+      kuormitus: sanitizeSheetText_(b.kuormitus || 'Normaali', 30),
+      valmentajan_ohje: sanitizeSheetText_(b.valmentajan_ohje || '', 300),
+      sarjat_json: setsJson,
+      kaytetty_harjoituksessa: sanitizeSheetText_(b.kaytetty_harjoituksessa || '', 120)
+    };
+
+    let existingRow = -1;
+    for (let r = 1; r < data.length; r++) {
+      if (String(data[r][idCol] || '').trim() === blockId) {
+        existingRow = r + 1;
+        break;
+      }
+    }
+
+    const orderedRow = headers.map(function (h) {
+      return rowData.hasOwnProperty(h) ? rowData[h] : '';
+    });
+
+    if (existingRow !== -1) {
+      sheet.getRange(existingRow, 1, 1, orderedRow.length).setValues([orderedRow]);
+    } else {
+      sheet.appendRow(orderedRow);
+    }
+
+    const res = handleGetMovementBlocks_(user);
+    res.block_id = blockId;
+    return res;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleDeleteMovementBlock_(user, payload) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Vain valmentaja tai ylläpitäjä voi poistaa liikeohjelmia.' };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const blockId = String(payload.block_id || '').trim();
+    if (!blockId) return { ok: false, error: 'Puuttuva block_id.' };
+
+    const sheet = getOrCreateBlocksSheet_();
+    const data = sheet.getDataRange().getValues();
+    if (data.length < 2) return handleGetMovementBlocks_(user);
+    const headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const idCol = headers.indexOf('block_id');
+    for (let r = 1; r < data.length; r++) {
+      if (String(data[r][idCol] || '').trim() === blockId) {
+        sheet.deleteRow(r + 1);
+        break;
+      }
+    }
+    return handleGetMovementBlocks_(user);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function markBlocksAsUsed_(blockIds, workoutTitle) {
+  if (!Array.isArray(blockIds) || !blockIds.length) return;
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(CONFIG.SHEETS.BLOCKS);
+  if (!sheet) return;
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return;
+  const headers = data[0].map(function (h) { return String(h || '').trim(); });
+  const idCol = headers.indexOf('block_id');
+  const usedCol = headers.indexOf('kaytetty_harjoituksessa');
+  if (idCol === -1 || usedCol === -1) return;
+
+  const targetSet = {};
+  blockIds.forEach(function (id) { targetSet[String(id || '').trim()] = true; });
+  const safeTitle = sanitizeSheetText_(workoutTitle || 'Käytetty', 100);
+
+  for (let r = 1; r < data.length; r++) {
+    const bid = String(data[r][idCol] || '').trim();
+    if (targetSet[bid]) {
+      const prev = String(data[r][usedCol] || '').trim();
+      const nextVal = prev && prev.indexOf(safeTitle) === -1 ? (prev + ', ' + safeTitle) : safeTitle;
+      sheet.getRange(r + 1, usedCol + 1).setValue(sanitizeSheetText_(nextVal, 150));
+    }
+  }
+}
+
+function handleSaveComposedProgram_(user, payload) {
+  if (!isCoach_(user)) {
+    return { ok: false, code: 'FORBIDDEN', error: 'Vain valmentaja tai ylläpitäjä voi tallentaa runko-ohjelmia.' };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const title = sanitizeSheetText_(payload.harjoitus_nimi || 'Koostettu harjoitus', 120);
+    const ryhma = sanitizeSheetText_(payload.ryhma || user.ryhma || CONFIG.GMAIL.DEFAULT_GROUP, 60);
+    const rawText = sanitizeSheetText_(payload.raakateksti || '', CONFIG.SECURITY.MAX_JSON_LEN);
+    if (!rawText) return { ok: false, error: 'Harjoituksessa ei ole liikkeitä.' };
+
+    const stamp = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd-HHmm');
+    const programId = 'PRG-KOOSTE-' + stamp;
+
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.PROGRAMS);
+    const headers = getHeaders_(sheet);
+    const rowData = {
+      program_id: programId,
+      ryhma: ryhma,
+      harjoitus_nimi: title,
+      raakateksti: rawText,
+      kasitelty: 'Ei'
+    };
+    const orderedRow = headers.map(function (h) {
+      return rowData.hasOwnProperty(h) ? rowData[h] : '';
+    });
+    sheet.appendRow(orderedRow);
+
+    if (Array.isArray(payload.used_block_ids) && payload.used_block_ids.length) {
+      markBlocksAsUsed_(payload.used_block_ids, title);
+    }
+
+    const res = handleGetProgramsAndDrafts_(user);
+    const blkRes = handleGetMovementBlocks_(user);
+    res.program_id = programId;
+    res.blocks = blkRes.blocks || [];
     return res;
   } finally {
     lock.releaseLock();
