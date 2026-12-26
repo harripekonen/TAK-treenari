@@ -1049,7 +1049,9 @@ function handleUpdateMaxes_(user, payload) {
     });
 
     // Tallennetaan muuttuneet 1RM-tulokset automaattisesti Ennatyshistoria-välilehdelle
+    const changedMap = {};
     changedMaxes.forEach(function (item, idx) {
+      changedMap[item.liike] = item.tulos_kg;
       appendPrHistoryRow_({
         athlete_id: String(user.athlete_id || '').trim(),
         liike: item.liike,
@@ -1060,7 +1062,12 @@ function handleUpdateMaxes_(user, payload) {
       }, idx + 1);
     });
 
-    // Luetaan päivitetty profiili ja ennätyshistoria takaisin
+    // Lasketaan tulevien (Julkaistu / Luonnos) harjoitusten kilot uudelleen muuttuneille 1RM-liikkeille
+    const recalcCount = changedMaxes.length
+      ? recalculateUpcomingWorkoutsForAthlete_(String(user.athlete_id || '').trim(), changedMap)
+      : 0;
+
+    // Luetaan päivitetty profiili, ennätyshistoria ja harjoitukset takaisin
     const refreshedRow = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES).filter(function (a) {
       return String(a.athlete_id || '').trim().toLowerCase() === myId;
     })[0];
@@ -1068,7 +1075,9 @@ function handleUpdateMaxes_(user, payload) {
     return {
       ok: true,
       user: sanitizeAthlete_(refreshedRow),
-      pr_history: getAthletePrHistory_(String(user.athlete_id || '').trim())
+      pr_history: getAthletePrHistory_(String(user.athlete_id || '').trim()),
+      workouts: getAthletePublishedWorkouts_(String(user.athlete_id || '').trim()),
+      recalculated_workouts: recalcCount
     };
   } finally {
     lock.releaseLock();
@@ -1106,6 +1115,7 @@ function handleAddPrRecord_(user, payload) {
     }, 1);
 
     let updatedUser = sanitizeAthlete_(user);
+    let recalcCount = 0;
     if (toistot === '1RM' && CONFIG.MAX_FIELDS.indexOf(liike) !== -1) {
       const sheet = getSheetOrThrow_(CONFIG.SHEETS.ATHLETES);
       const data = sheet.getDataRange().getValues();
@@ -1114,14 +1124,21 @@ function handleAddPrRecord_(user, payload) {
       const liftColIdx = headers.indexOf(liike);
 
       if (idColIdx !== -1 && liftColIdx !== -1) {
+        let maxUpdated = false;
         for (let r = 1; r < data.length; r++) {
           if (String(data[r][idColIdx] || '').trim().toLowerCase() === myId.toLowerCase()) {
             const currentVal = Number(data[r][liftColIdx]) || 0;
-            if (payload.sync_max !== false && tulosKg >= currentVal) {
+            if (payload.sync_max !== false && tulosKg > currentVal) {
               sheet.getRange(r + 1, liftColIdx + 1).setValue(tulosKg);
+              maxUpdated = true;
             }
             break;
           }
+        }
+        if (maxUpdated) {
+          const changedMap = {};
+          changedMap[liike] = tulosKg;
+          recalcCount = recalculateUpcomingWorkoutsForAthlete_(myId, changedMap);
         }
         const refreshedRow = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES).filter(function (a) {
           return String(a.athlete_id || '').trim().toLowerCase() === myId.toLowerCase();
@@ -1136,11 +1153,98 @@ function handleAddPrRecord_(user, payload) {
       ok: true,
       record: record,
       user: updatedUser,
-      pr_history: getAthletePrHistory_(myId)
+      pr_history: getAthletePrHistory_(myId),
+      workouts: getAthletePublishedWorkouts_(myId),
+      recalculated_workouts: recalcCount
     };
   } finally {
     lock.releaseLock();
   }
+}
+
+/**
+ * Laskee automaattisesti urheilijan tulevien (Julkaistu / Luonnos) harjoitusten
+ * sarjapainot (weight_kg) uudelleen, kun jokin 1RM-maksimi päivittyy.
+ */
+function recalculateUpcomingWorkoutsForAthlete_(athleteId, updatedMaxesMap) {
+  if (!athleteId || !updatedMaxesMap || !Object.keys(updatedMaxesMap).length) return 0;
+  const sheet = getSheetOrThrow_(CONFIG.SHEETS.WORKOUTS);
+  const data = sheet.getDataRange().getValues();
+  if (data.length < 2) return 0;
+
+  const headers = data[0].map(function (h) { return String(h || '').trim(); });
+  const aCol = headers.indexOf('athlete_id');
+  const tCol = headers.indexOf('tila');
+  const jCol = headers.indexOf('treeni_json');
+  if (aCol === -1 || tCol === -1 || jCol === -1) return 0;
+
+  const targetId = String(athleteId).trim().toLowerCase();
+  let updatedWorkouts = 0;
+
+  for (let r = 1; r < data.length; r++) {
+    const rowAth = String(data[r][aCol] || '').trim().toLowerCase();
+    const rowStatus = String(data[r][tCol] || '').trim().toLowerCase();
+    if (rowAth !== targetId) continue;
+    if (rowStatus !== CONFIG.PUBLISHED_STATUS.toLowerCase() && rowStatus !== 'luonnos') continue;
+
+    const rawJson = String(data[r][jCol] || '').trim();
+    if (!rawJson) continue;
+
+    let treeni = null;
+    try {
+      treeni = JSON.parse(rawJson);
+    } catch (e) {
+      continue;
+    }
+    if (!treeni || !Array.isArray(treeni.exercises)) continue;
+
+    let modified = false;
+    treeni.exercises.forEach(function (ex) {
+      const refMax = String(ex.ref_max || '').trim();
+      const newMax = Number(updatedMaxesMap[refMax]);
+      if (!refMax || isNaN(newMax) || newMax <= 0) return;
+      if (!Array.isArray(ex.sets)) return;
+
+      ex.sets.forEach(function (s) {
+        const pctStr = String(s.pct || '').trim();
+        if (!pctStr) return;
+        const nums = pctStr.match(/\d+(?:[.,]\d+)?/g);
+        if (!nums || !nums.length) return;
+        let sum = 0;
+        nums.forEach(function (n) { sum += Number(String(n).replace(',', '.')); });
+        const avgPct = sum / nums.length;
+        if (isNaN(avgPct) || avgPct <= 0) return;
+
+        const newKg = String(Math.round((newMax * avgPct) / 100));
+        if (String(s.weight_kg || '') !== newKg) {
+          s.weight_kg = newKg;
+          modified = true;
+        }
+      });
+    });
+
+    if (modified) {
+      sheet.getRange(r + 1, jCol + 1).setValue(JSON.stringify(treeni));
+      updatedWorkouts++;
+    }
+  }
+
+  return updatedWorkouts;
+}
+
+function getAthletePublishedWorkouts_(athleteId) {
+  const myId = String(athleteId || '').trim().toLowerCase();
+  return readSheetAsObjects_(CONFIG.SHEETS.WORKOUTS)
+    .filter(function (w) {
+      return (
+        String(w.athlete_id || '').trim().toLowerCase() === myId &&
+        String(w.tila || '').trim().toLowerCase() === CONFIG.PUBLISHED_STATUS.toLowerCase()
+      );
+    })
+    .map(formatWorkoutRow_)
+    .sort(function (a, b) {
+      return String(a.suunniteltu_pvm || '').localeCompare(String(b.suunniteltu_pvm || ''));
+    });
 }
 
 function getAthletePrHistory_(athleteId) {
