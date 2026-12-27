@@ -31,6 +31,11 @@ const CONFIG = {
     PROCESSED_IDS_KEY: 'PROCESSED_GMAIL_MESSAGE_IDS',
     MAX_STORED_IDS: 500
   },
+  GEMINI: {
+    API_KEY_PROP: 'GEMINI_API_KEY',
+    MODELS: ['gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'],
+    ENDPOINT_BASE: 'https://generativelanguage.googleapis.com/v1beta/models/'
+  },
   PUBLISHED_STATUS: 'Julkaistu',
   TIMEZONE: 'Europe/Helsinki',
   SECURITY: {
@@ -192,6 +197,7 @@ function routeRequest_(action, payload) {
     'saveWorkoutLog',
     'skipWorkout',
     'createCustomWorkout',
+    'aiAdjustWorkout',
     'updateMaxes',
     'updateProfile',
     'addPrRecord',
@@ -239,6 +245,9 @@ function routeRequest_(action, payload) {
 
     case 'createCustomWorkout':
       return jsonResponse_(handleCreateCustomWorkout_(user, payload));
+
+    case 'aiAdjustWorkout':
+      return jsonResponse_(handleAiAdjustWorkout_(user, payload));
 
     case 'updateMaxes':
       return jsonResponse_(handleUpdateMaxes_(user, payload));
@@ -1462,6 +1471,256 @@ function getAthletePublishedWorkouts_(athleteId) {
     .sort(function (a, b) {
       return String(a.suunniteltu_pvm || '').localeCompare(String(b.suunniteltu_pvm || ''));
     });
+}
+
+/**
+ * Kutsuu Gemini API:a turvallisesti palvelinpuolelta (x-goog-api-key-otsikolla)
+ * ja palauttaa jäsennetyn JSON-vastauksen. Kokeilee varamallia, jos ensisijainen
+ * malli ei ole käytettävissä tai kiintiö on hetkellisesti täynnä.
+ */
+function callGeminiJson_(promptText) {
+  const apiKey = String(
+    PropertiesService.getScriptProperties().getProperty(CONFIG.GEMINI.API_KEY_PROP) || ''
+  ).trim();
+  if (!apiKey) {
+    throw new Error(
+      'GEMINI_API_KEY puuttuu Apps Scriptin asetuksista (Projektin asetukset → Skriptien ominaisuudet).'
+    );
+  }
+
+  const models = CONFIG.GEMINI.MODELS || ['gemini-2.5-flash-lite'];
+  let lastErr = '';
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const url = CONFIG.GEMINI.ENDPOINT_BASE + encodeURIComponent(model) + ':generateContent';
+    const body = {
+      contents: [{ role: 'user', parts: [{ text: promptText }] }],
+      generationConfig: {
+        temperature: 0.3,
+        responseMimeType: 'application/json'
+      }
+    };
+
+    const resp = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-goog-api-key': apiKey },
+      payload: JSON.stringify(body),
+      muteHttpExceptions: true
+    });
+
+    const code = resp.getResponseCode();
+    const raw = resp.getContentText();
+
+    if (code >= 200 && code < 300) {
+      const parsedResp = JSON.parse(raw);
+      const parts =
+        parsedResp &&
+        parsedResp.candidates &&
+        parsedResp.candidates[0] &&
+        parsedResp.candidates[0].content &&
+        parsedResp.candidates[0].content.parts;
+      const text = parts && parts[0] && parts[0].text ? String(parts[0].text).trim() : '';
+      if (!text) {
+        lastErr = 'Tyhjä vastaus mallilta ' + model;
+        continue;
+      }
+      const cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+      return { data: JSON.parse(cleaned), model: model };
+    }
+
+    if (code === 429) {
+      lastErr = 'Gemini API -kiintiö hetkellisesti täynnä (429). Yritä hetken päästä uudelleen.';
+      continue;
+    }
+    if (code === 404 || code === 503) {
+      lastErr = 'Malli ' + model + ' ei vastannut (' + code + ').';
+      continue;
+    }
+    throw new Error('Gemini API -virhe (HTTP ' + code + '). Tarkista GEMINI_API_KEY ja oikeudet.');
+  }
+
+  throw new Error(lastErr || 'Gemini API -kutsu epäonnistui.');
+}
+
+/**
+ * Varmistaa, että kaikkien sarjojen weight_kg vastaa tarkasti urheilijan 1RM × pct.
+ */
+function recalculateWorkoutJsonWeights_(treeniObj, athleteObj) {
+  if (!treeniObj || !Array.isArray(treeniObj.exercises)) return treeniObj;
+  treeniObj.exercises.forEach(function (ex) {
+    const refMax = String(ex.ref_max || '').trim();
+    const maxVal = refMax ? Number(athleteObj[refMax]) || 0 : 0;
+    if (maxVal <= 0 || !Array.isArray(ex.sets)) return;
+    ex.sets.forEach(function (s) {
+      const rawPct = String(s.pct || '').trim();
+      if (!rawPct) return;
+      const nums = rawPct.match(/\d+(?:[.,]\d+)?/g);
+      if (!nums || !nums.length) return;
+      let sum = 0;
+      nums.forEach(function (n) { sum += parseFloat(n.replace(',', '.')); });
+      const avgPct = sum / nums.length;
+      if (avgPct > 0 && avgPct <= 130) {
+        s.weight_kg = String(Math.round((maxVal * avgPct) / 100));
+      }
+    });
+  });
+  return treeniObj;
+}
+
+function handleAiAdjustWorkout_(user, payload) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+
+  try {
+    const myId = String(user.athlete_id || '').trim();
+    const workoutId = String(payload.workout_id || '').trim();
+    const reason = sanitizeSheetText_(payload.reason || 'tired', 40).toLowerCase();
+    const painArea = sanitizeSheetText_(payload.pain_area || '', 80);
+    const note = sanitizeSheetText_(payload.note || '', 300);
+    const daysSinceLast = Number(payload.days_since_last) || 0;
+
+    if (!workoutId) {
+      return { ok: false, error: 'Valitse mukautettava harjoitus (workout_id puuttuu).' };
+    }
+
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.WORKOUTS);
+    const data = sheet.getDataRange().getValues();
+    if (data.length < 2) {
+      return { ok: false, error: 'Harjoitusta ei löytynyt.' };
+    }
+
+    const headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const wIdCol = headers.indexOf('workout_id');
+    const athCol = headers.indexOf('athlete_id');
+    const statusCol = headers.indexOf('tila');
+    const aiCol = headers.indexOf('ai_muutokset');
+    const jsonCol = headers.indexOf('treeni_json');
+
+    let foundRow = -1;
+    let currentJsonStr = '';
+    for (let r = 1; r < data.length; r++) {
+      if (
+        String(data[r][wIdCol] || '').trim() === workoutId &&
+        String(data[r][athCol] || '').trim().toLowerCase() === myId.toLowerCase()
+      ) {
+        foundRow = r;
+        currentJsonStr = String(data[r][jsonCol] || '').trim();
+        break;
+      }
+    }
+
+    if (foundRow === -1) {
+      return { ok: false, error: 'Harjoitusta ei löytynyt omalta listaltasi.' };
+    }
+    const status = String(data[foundRow][statusCol] || '').trim().toLowerCase();
+    if (status !== CONFIG.PUBLISHED_STATUS.toLowerCase()) {
+      return { ok: false, error: 'Vain Julkaistu-tilassa olevaa harjoitusta voi mukauttaa.' };
+    }
+
+    let workoutObj;
+    try {
+      workoutObj = JSON.parse(currentJsonStr);
+    } catch (e) {
+      return { ok: false, error: 'Harjoituksen JSON-rakenne on virheellinen.' };
+    }
+
+    // Haetaan viimeiset 5 treenilokia kontekstiksi (ilman henkilötietoja)
+    const recentLogs = readSheetAsObjects_(CONFIG.SHEETS.LOGS)
+      .filter(function (l) {
+        return String(l.athlete_id || '').trim().toLowerCase() === myId.toLowerCase();
+      })
+      .sort(function (a, b) {
+        return String(b.suoritettu_pvm || '').localeCompare(String(a.suoritettu_pvm || ''));
+      })
+      .slice(0, 5)
+      .map(function (l) {
+        return {
+          pvm: l.suoritettu_pvm,
+          vireys_1_5: l.vireystila_1_5,
+          rpe_1_10: l.rpe_1_10,
+          pummit: l.pummit_kpl,
+          haasteet_kivut: l.haasteet_kivut
+        };
+      });
+
+    // Anonymisoitu profiili (ei nimeä, ei PIN-koodia)
+    const maxes = {};
+    CONFIG.MAX_FIELDS.forEach(function (f) {
+      if (user[f] !== '' && user[f] !== undefined && user[f] !== null) {
+        maxes[f] = Number(user[f]);
+      }
+    });
+    const anonProfile = {
+      ikaluokka: user.ikaluokka || '',
+      syntymavuosi: user.syntymavuosi || '',
+      paino_kg: user.paino_kg || '',
+      vahvuudet: user.vahvuudet || '',
+      heikkoudet: user.heikkoudet || '',
+      vammat_rajoitteet: user.vammat_rajoitteet || '',
+      palautumisprofiili: user.palautumisprofiili || '',
+      maksimit_1rm: maxes
+    };
+
+    const reasonDescriptions = {
+      sick: 'Urheilija on ollut äskettäin kipeänä ja palaa nyt harjoitteluun. Kevennä selvästi (esim. -8..-12 % kuormasta ja/tai 1-2 kovinta työsarjaa pois), pidä tekniikka kevyenä ja herättelevänä.',
+      long_break: 'Edellisestä harjoituksesta on kulunut yli viikko (' + (daysSinceLast || '7+') + ' pv). Kevennä hallitusti (esim. -5..-8 % tai viimeinen kova sarja pois), jotta paluu salille on turvallinen ja teknisesti puhdas.',
+      tired: 'Urheilija on tänään väsynyt / heikko vireystila. Kevennä maltillisesti (-5..-8 % kuormasta tai pudota viimeinen kova työsarja).',
+      high_rpe: 'Viimeisimmät treenit ovat olleet erittäin kuormittavia (korkea RPE / rasitus). Kevennä hallitusti volyymia tai prosentteja ylikuormituksen estämiseksi.',
+      pain: 'Urheilijalla on tänään kolotusta/kipua alueella: ' + (painArea || 'tarkentamaton') + '. Kevennä tai suojaa kyseistä aluetta kuormittavia liikkeitä, pidä muut liikkeet mahdollisimman ennallaan.',
+      custom: 'Mukauta harjoitus urheilijan päivän tilanteen ja huomion perusteella.'
+    };
+
+    const prompt =
+      'Olet Turun Atleettiklubin (TAK) kokenut painonnostovalmentaja. ' +
+      'Tehtäväsi on mukauttaa alla oleva YKSI harjoitus urheilijan tämän päivän kunnon mukaan.\n\n' +
+      'TILANNE TÄNÄÄN: ' + (reasonDescriptions[reason] || reasonDescriptions.custom) + '\n' +
+      (note ? 'URHEILIJAN OMA HUOMIO: ' + note + '\n' : '') +
+      '\nURHEILIJAN PROFIILI:\n' + JSON.stringify(anonProfile) +
+      '\n\nVIIMEISIMMÄT TREENILOKIT:\n' + JSON.stringify(recentLogs) +
+      '\n\nALKUPERÄINEN HARJOITUS (JSON):\n' + JSON.stringify(workoutObj) +
+      '\n\nOHJEET:\n' +
+      '1. Säilytä harjoituksen perusrakenne ja `title`, `order`, `name`, `ref_max`, `coach_note` -kentät.\n' +
+      '2. Muokkaa vain tarvittavien liikkeiden `sets`-sarjojen prosentteja (`pct`, esim. "72%"), toistoja (`reps`) tai sarjamäärää, ja päivitä liikekohtainen `ai_note` suomeksi.\n' +
+      '3. Kirjoita tiivis, konkreettinen suomenkielinen yhteenveto muutoksista kenttään `ai_muutokset` (2–3 virkettä).\n' +
+      '4. Palauta VAIN kelvollinen JSON täsmälleen muodossa:\n' +
+      '{ "ai_muutokset": "...", "treeni_json": { "title": "...", "exercises": [ { "order": 1, "name": "...", "ref_max": "...", "coach_note": "...", "ai_note": "...", "sets": [ { "reps": "3", "pct": "70%", "weight_kg": "50" } ] } ] } }';
+
+    const aiRes = callGeminiJson_(prompt);
+    const out = aiRes.data || {};
+    const newTreeni = out.treeni_json || out;
+    if (!newTreeni || !Array.isArray(newTreeni.exercises) || newTreeni.exercises.length === 0) {
+      return { ok: false, error: 'AI palautti puutteellisen harjoitusrakenteen. Yritä uudelleen.' };
+    }
+
+    // Varmista title & lasketaan kaikki weight_kg tarkasti 1RM × pct perusteella
+    if (!newTreeni.title) newTreeni.title = workoutObj.title || 'Harjoitus';
+    recalculateWorkoutJsonWeights_(newTreeni, user);
+
+    const newAiSummary = sanitizeSheetText_(
+      out.ai_muutokset || 'Harjoitusta kevennetty päivän kunnon mukaan (AI).',
+      800
+    );
+
+    const rowNum = foundRow + 1;
+    if (aiCol !== -1) sheet.getRange(rowNum, aiCol + 1).setValue(newAiSummary);
+    sheet.getRange(rowNum, jsonCol + 1).setValue(JSON.stringify(newTreeni));
+
+    const refreshedWorkouts = getAthletePublishedWorkouts_(myId);
+    const updatedWorkout = refreshedWorkouts.filter(function (w) {
+      return w.workout_id === workoutId;
+    })[0];
+
+    return {
+      ok: true,
+      workout: updatedWorkout,
+      workouts: refreshedWorkouts,
+      model_used: aiRes.model
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function getAthletePrHistory_(athleteId) {

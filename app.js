@@ -510,6 +510,39 @@
       return { ok: true, workout_id: newWk.workout_id, workout: newWk };
     }
 
+    if (req.action === 'aiAdjustWorkout') {
+      const wId = String(req.workout_id || '').trim();
+      const target = (db.workouts || []).find(
+        (w) => w.workout_id === wId && String(w.athlete_id || '').toLowerCase() === user.athlete_id.toLowerCase()
+      );
+      if (!target) throw new Error('Harjoitusta ei löytynyt.');
+      const reason = String(req.reason || 'tired');
+      const factor = reason === 'sick' ? 0.90 : 0.93;
+      const treeni = target.treeni || safeParseJson(target.treeni_json) || {};
+      (treeni.exercises || []).forEach((ex) => {
+        (ex.sets || []).forEach((s) => {
+          const kg = Number(s.weight_kg);
+          if (!isNaN(kg) && kg > 0) s.weight_kg = String(Math.round(kg * factor));
+        });
+        ex.ai_note = (ex.ai_note ? ex.ai_note + ' ' : '') + 'Kevennetty päivän kunnon mukaan (demo-AI).';
+      });
+      const reasonLabelMap = {
+        sick: 'Sairastelun jälkeinen paluu (-10 % kuormasta)',
+        long_break: 'Yli viikon tauon jälkeinen pehmeä aloitus (-7 %)',
+        tired: 'Väsynyt päivä (-7 % kuormasta)',
+        high_rpe: 'Korkean rasituksen (RPE) jälkeinen hallittu kevennys (-7 %)',
+        pain: 'Kivun/kolotuksen huomiointi (' + (req.pain_area || 'yleinen') + ', -7 %)'
+      };
+      target.ai_muutokset = (reasonLabelMap[reason] || 'Kevennetty päivän kunnon mukaan') + '. Keskity puhtaaseen tekniikkaan.';
+      target.treeni = treeni;
+      target.treeni_json = JSON.stringify(treeni);
+      saveDemoDb(db);
+      const workouts = db.workouts.filter(
+        (w) => w.athlete_id === user.athlete_id && String(w.tila).toLowerCase() === 'julkaistu'
+      );
+      return { ok: true, workout: target, workouts: workouts, model_used: 'demo-flash-lite' };
+    }
+
     function recalculateDemoWorkouts(athleteId, changedMap) {
       const changedKeys = Object.keys(changedMap || {});
       if (!changedKeys.length) return 0;
@@ -1285,6 +1318,141 @@
     return Boolean(ex && (ex.squat_program_picker || /erillisen ohjelman/i.test(String(ex.name || ''))));
   }
 
+  function evaluateReadinessAndCadence(logs, orderedWorkouts) {
+    const dayMs = 86400000;
+    const nowMs = Date.now();
+    const completed = (logs || [])
+      .filter((l) => {
+        const tot = l.toteutunut || safeParseJson(l.toteutunut_json);
+        if (tot && tot.skipped) return false;
+        return Boolean(l.suoritettu_pvm);
+      })
+      .map((l) => ({
+        log: l,
+        ts: parsePrDateMs(l.suoritettu_pvm)
+      }))
+      .filter((x) => !isNaN(x.ts))
+      .sort((a, b) => b.ts - a.ts);
+
+    const latest = completed.length ? completed[0] : null;
+    const daysSinceLast = latest ? Math.max(0, Math.floor((nowMs - latest.ts) / dayMs)) : 0;
+
+    // Viimeisimmän treenin kova kuormitus (RPE >= 9 tai kipu/haaste)
+    const lastRpe = latest ? Number(latest.log.rpe_1_10) || 0 : 0;
+    const lastChallenge = latest ? String(latest.log.haasteet_kivut || '').trim() : '';
+    const hasHighRpeOrPain = Boolean(latest && daysSinceLast <= 7 && (lastRpe >= 9 || lastChallenge.length > 0));
+
+    // Liukuva 14 pv harjoitustahti (2 krt/vko tai vähemmän)
+    const logsIn14d = completed.filter((x) => nowMs - x.ts <= 14 * dayMs).length;
+    const logsIn30d = completed.filter((x) => nowMs - x.ts <= 30 * dayMs).length;
+    const avgPerWeek = Math.round((logsIn14d / 2) * 10) / 10;
+    const lowCadence = logsIn30d >= 2 && logsIn14d <= 4 && (orderedWorkouts || []).length >= 2;
+
+    const upcomingOma = (orderedWorkouts || []).find((w) => {
+      const t = w.treeni || safeParseJson(w.treeni_json) || {};
+      return w.program_id === 'OMA' || t.custom_type === 'oma';
+    });
+
+    return {
+      hasHistory: completed.length > 0,
+      daysSinceLast: daysSinceLast,
+      longBreak: Boolean(latest && daysSinceLast >= 8),
+      hasHighRpeOrPain: hasHighRpeOrPain,
+      lastRpe: lastRpe,
+      lastChallenge: lastChallenge,
+      lowCadence: lowCadence,
+      avgPerWeek: avgPerWeek,
+      upcomingOma: upcomingOma || null
+    };
+  }
+
+  function renderReadinessAndCadenceHtml(logs, orderedWorkouts, activeWorkout) {
+    const sig = evaluateReadinessAndCadence(logs, orderedWorkouts);
+    let alertsHtml = '';
+
+    // 1. Tauko > 7 päivää
+    if (sig.longBreak) {
+      alertsHtml +=
+        '<div class="smart-signal-card is-warn">' +
+          '<div class="smart-signal-body">' +
+            '<strong>Tauko edellisestä treenistä (' + sig.daysSinceLast + ' pv)</strong>' +
+            '<p class="small">Yli viikon tauon jälkeen suositellaan kevyempää aloitusta (−5…−8 % tai viimeinen kova sarja pois), jotta paluu salille on teknisesti puhdas.</p>' +
+          '</div>' +
+          '<button type="button" class="btn btn-sm btn-primary" data-quick-ai-reason="long_break" data-quick-ai-days="' + sig.daysSinceLast + '">Kevennä AI:lla</button>' +
+        '</div>';
+    }
+
+    // 2. Korkea RPE tai kipu viime treenissä
+    if (sig.hasHighRpeOrPain) {
+      const detail = (sig.lastRpe >= 9 ? 'RPE ' + sig.lastRpe : '') +
+        (sig.lastRpe >= 9 && sig.lastChallenge ? ' · ' : '') +
+        (sig.lastChallenge ? sig.lastChallenge : '');
+      alertsHtml +=
+        '<div class="smart-signal-card is-warn">' +
+          '<div class="smart-signal-body">' +
+            '<strong>Kova rasitus / huomio viime treenissä</strong>' +
+            '<p class="small">Viime lokissa: ' + escapeHtml(detail) + '. Haluatko keventää tätä harjoitusta hallitusti?</p>' +
+          '</div>' +
+          '<button type="button" class="btn btn-sm btn-primary" data-quick-ai-reason="high_rpe" data-quick-ai-note="' + escapeHtml(detail) + '">Kevennä AI:lla</button>' +
+        '</div>';
+    }
+
+    // 3. 2 krt/vko -harjoitustahti → ehdota Oman harjoituksen tai välitreenin skippaamista
+    if (sig.lowCadence) {
+      const omaTitle = sig.upcomingOma
+        ? ((sig.upcomingOma.treeni || safeParseJson(sig.upcomingOma.treeni_json) || {}).title || 'Oma harjoitus')
+        : '';
+      alertsHtml +=
+        '<div class="smart-signal-card is-info">' +
+          '<div class="smart-signal-body">' +
+            '<strong>Harjoitustahti ~' + sig.avgPerWeek + ' krt/vko (viim. 2 vko)</strong>' +
+            '<p class="small">' +
+              (sig.upcomingOma
+                ? 'Pysyäksesi ryhmän runko-ohjelman tahdissa suosittelemme ohittamaan <strong>' + escapeHtml(omaTitle) + '</strong> -harjoituksen.'
+                : 'Kun treenejä kertyy n. 2 krt/vko, voit tarvittaessa ohittaa yhden välitreenin pysyäksesi ryhmän tahdissa.') +
+            '</p>' +
+          '</div>' +
+          (sig.upcomingOma
+            ? '<button type="button" class="btn btn-sm btn-secondary" id="cadence-skip-oma-btn" data-oma-workout-id="' + escapeHtml(sig.upcomingOma.workout_id) + '" data-oma-workout-title="' + escapeHtml(omaTitle) + '">Ohita Oma harjoitus</button>'
+            : '<button type="button" class="btn btn-sm btn-secondary" id="cadence-open-skip-btn">Ohita tämä treeni…</button>') +
+        '</div>';
+    }
+
+    // 4. Päivän kunto -pikatarkistus & reaaliaikainen AI-mukautus (aina saatavilla)
+    const drawerHtml =
+      '<details class="athlete-details-drawer ai-readiness-drawer">' +
+        '<summary>' + iconSpark() + ' Päivän kunto – Mukauta tämä treeni AI:lla (kipeänä, väsynyt, kolotus…)</summary>' +
+        '<form id="ai-adjust-form" class="ai-adjust-form" data-days-since-last="' + sig.daysSinceLast + '">' +
+          '<p class="muted small" style="margin-bottom:8px;">Kerro tämän päivän tilanne — Gemini AI säätää tämän harjoituksen prosentit ja sarjat sopiviksi (laskee kilot automaattisesti 1RM:stäsi).</p>' +
+          '<div class="ai-reason-chips">' +
+            '<button type="button" class="pr-filter-pill" data-ai-reason-chip="sick">Olin kipeänä</button>' +
+            '<button type="button" class="pr-filter-pill is-selected" data-ai-reason-chip="tired">Väsynyt tänään</button>' +
+            '<button type="button" class="pr-filter-pill" data-ai-reason-chip="long_break">Tauko &gt; 7 pv</button>' +
+            '<button type="button" class="pr-filter-pill" data-ai-reason-chip="high_rpe">Kova rasitus / RPE</button>' +
+            '<button type="button" class="pr-filter-pill" data-ai-reason-chip="pain">Kolotus / kipu</button>' +
+          '</div>' +
+          '<div id="ai-pain-area-wrap" class="field hidden" style="margin-top:8px;margin-bottom:0;">' +
+            '<label for="ai-pain-area">Mikä alue oireilee?</label>' +
+            '<select id="ai-pain-area">' +
+              '<option value="polvi">Polvi</option>' +
+              '<option value="alaselkä">Alaselkä</option>' +
+              '<option value="ranne / kyynärpää">Ranne / kyynärpää</option>' +
+              '<option value="olkapää">Olkapää</option>' +
+              '<option value="lonkka / nivunen">Lonkka / nivunen</option>' +
+              '<option value="muu alue">Muu (tarkenna alle)</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="field" style="margin-top:8px;margin-bottom:10px;">' +
+            '<label for="ai-adjust-note">Lisätieto AI:lle (valinnainen)</label>' +
+            '<input id="ai-adjust-note" type="text" placeholder="esim. 3 päivän flunssa takana, otetaan kevyesti">' +
+          '</div>' +
+          '<button id="ai-adjust-submit-btn" type="submit" class="btn btn-primary btn-block">Mukauta harjoitus AI:lla</button>' +
+        '</form>' +
+      '</details>';
+
+    return '<div class="smart-readiness-wrap">' + alertsHtml + drawerHtml + '</div>';
+  }
+
   function renderWorkoutsPanel() {
     const container = document.getElementById('panel-workouts');
     const orderedWorkouts = orderWorkoutsWithCustomSlots(state.workouts);
@@ -1410,6 +1578,9 @@
           '<p>' + escapeHtml(activeWorkout.ai_muutokset) + '</p>' +
         '</div>';
     }
+
+    // Päivän kunto -tarkistus, 2 krt/vko -rytmiehdotus & reaaliaikainen AI-kevennys
+    html += renderReadinessAndCadenceHtml(state.logs || [], orderedWorkouts, activeWorkout);
 
     // Tangon painon valinta levypainovihjeelle
     html +=
@@ -2600,6 +2771,136 @@
       });
     }
 
+    // Päivän kunto & reaaliaikainen AI-mukautus (Gemini API)
+    async function triggerAiWorkoutAdjust(reason, painArea, note, daysSinceLast, triggerBtn) {
+      const origText = triggerBtn ? triggerBtn.textContent : '';
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = 'AI mukauttaa treeniä…';
+      }
+      try {
+        const res = await apiCall('aiAdjustWorkout', {
+          workout_id: activeWorkout.workout_id,
+          reason: reason,
+          pain_area: painArea || '',
+          note: note || '',
+          days_since_last: daysSinceLast || 0
+        });
+        if (Array.isArray(res.workouts)) {
+          state.workouts = res.workouts;
+        }
+        delete state.setProgress[activeWorkout.workout_id];
+        saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+        showToast(
+          'Harjoitus mukautettu AI:lla!' + (res.model_used ? ' (' + res.model_used + ')' : ''),
+          'success'
+        );
+        renderWorkoutsPanel();
+      } catch (err) {
+        showToast(err.message || 'AI-mukautus epäonnistui.', 'error');
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = origText;
+        }
+      }
+    }
+
+    document.querySelectorAll('[data-quick-ai-reason]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const r = btn.getAttribute('data-quick-ai-reason');
+        const days = Number(btn.getAttribute('data-quick-ai-days')) || 0;
+        const note = btn.getAttribute('data-quick-ai-note') || '';
+        triggerAiWorkoutAdjust(r, '', note, days, btn);
+      });
+    });
+
+    const aiAdjustForm = document.getElementById('ai-adjust-form');
+    if (aiAdjustForm) {
+      let selectedReason = 'tired';
+      const painWrap = document.getElementById('ai-pain-area-wrap');
+      const reasonChips = aiAdjustForm.querySelectorAll('[data-ai-reason-chip]');
+      reasonChips.forEach((chip) => {
+        chip.addEventListener('click', () => {
+          selectedReason = chip.getAttribute('data-ai-reason-chip');
+          reasonChips.forEach((c) => c.classList.remove('is-selected'));
+          chip.classList.add('is-selected');
+          if (painWrap) {
+            if (selectedReason === 'pain') {
+              painWrap.classList.remove('hidden');
+            } else {
+              painWrap.classList.add('hidden');
+            }
+          }
+        });
+      });
+
+      aiAdjustForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        const painSel = document.getElementById('ai-pain-area');
+        const noteEl = document.getElementById('ai-adjust-note');
+        const submitBtn = document.getElementById('ai-adjust-submit-btn');
+        const daysAttr = Number(aiAdjustForm.getAttribute('data-days-since-last')) || 0;
+        triggerAiWorkoutAdjust(
+          selectedReason,
+          selectedReason === 'pain' && painSel ? painSel.value : '',
+          noteEl ? noteEl.value.trim() : '',
+          daysAttr,
+          submitBtn
+        );
+      });
+    }
+
+    // 2 krt/vko -rytmiehdotuksen pikanappi (ohita Oma harjoitus tai avaa ohituslomake)
+    const skipOmaBtn = document.getElementById('cadence-skip-oma-btn');
+    if (skipOmaBtn) {
+      skipOmaBtn.addEventListener('click', async () => {
+        const omaId = skipOmaBtn.getAttribute('data-oma-workout-id');
+        const omaTitle = skipOmaBtn.getAttribute('data-oma-workout-title') || 'Oma harjoitus';
+        if (!omaId) return;
+        if (!window.confirm('Ohitetaanko "' + omaTitle + '", jotta pysyt ryhmän ohjelman tahdissa?')) return;
+        skipOmaBtn.disabled = true;
+        skipOmaBtn.textContent = 'Ohitetaan…';
+        try {
+          await apiCall('skipWorkout', {
+            workout_id: omaId,
+            suunniteltu_pvm: '',
+            suoritettu_pvm: todayIso(),
+            title: omaTitle,
+            syy: '2 krt/vko -rytmi: pidetään ryhmän runko-ohjelma tahdissa'
+          });
+          delete state.setProgress[omaId];
+          saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+          const refreshed = await apiCall('getAthleteDashboard');
+          state.logs = refreshed.logs || [];
+          state.workouts = refreshed.workouts || [];
+          if (state.selectedWorkoutId === omaId) {
+            state.selectedWorkoutId = state.workouts.length ? state.workouts[0].workout_id : null;
+          }
+          showToast('Oma harjoitus ohitettu – pysyt ryhmän tahdissa!', 'success');
+          renderWorkoutsPanel();
+        } catch (err) {
+          showToast(err.message || 'Ohitus epäonnistui.', 'error');
+          skipOmaBtn.disabled = false;
+          skipOmaBtn.textContent = 'Ohita Oma harjoitus';
+        }
+      });
+    }
+
+    const openSkipBtn = document.getElementById('cadence-open-skip-btn');
+    if (openSkipBtn) {
+      openSkipBtn.addEventListener('click', () => {
+        const skipDrawer = document.getElementById('skip-workout-form');
+        const details = skipDrawer ? skipDrawer.closest('details') : null;
+        if (details) {
+          details.open = true;
+          details.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        if (skipReasonInput && !skipReasonInput.value) {
+          skipReasonInput.value = '2 krt/vko -rytmi: jätetään väliin tahdissa pysymiseksi';
+        }
+      });
+    }
+
     // Kirjauslomakkeen vuorovaikutus
     const dateInput = document.getElementById('log-completed-date');
     if (dateInput) {
@@ -3054,6 +3355,8 @@
         '</form>' +
       '</section>' +
 
+      renderLiftRatiosCardHtml(u, false) +
+
       prSectionHtml;
 
     // Live ikäluokka-esikatselu syntymävuotta tai sukupuolta muokatessa
@@ -3339,6 +3642,141 @@
 
   function formatLiftName(liike) {
     return MAX_LABELS[liike] || EXTRA_LIFT_LABELS[liike] || liike || 'Liike';
+  }
+
+  function renderLiftRatiosCardHtml(athlete, asDrawer) {
+    const a = athlete || {};
+    const snatch = Number(a.tempaus_1rm) || Number(a.kyykkytempaus_1rm) || 0;
+    const cj = Number(a.tyonto_1rm) || 0;
+    const bs = Number(a.takakyykky_1rm) || 0;
+    const fs = Number(a.etukyykky_1rm) || 0;
+
+    const specs = [
+      {
+        label: 'Tempaus / Työntö',
+        num: snatch,
+        den: cj,
+        target: '78–83 %',
+        low: 77,
+        high: 84,
+        lowTip: 'Tempaus jäljessä työntöä → panosta tempauksen tekniikkaan ja allemenoon.',
+        okTip: 'Tasapainoinen lajisuhde.',
+        highTip: 'Tempaus vahva työntöön nähden → ylöstyönnössä ja rinnallevedossa kasvupotentiaalia.'
+      },
+      {
+        label: 'Tempaus / Takakyykky',
+        num: snatch,
+        den: bs,
+        target: '60–66 %',
+        low: 58,
+        high: 68,
+        lowTip: 'Jalkavoima selvästi edellä lajitulosta → panosta lajitekniikkaan ja nopeuteen kyykkyvolyymin sijaan.',
+        okTip: 'Hyvä tasapaino jalkavoiman ja tempauksen välillä.',
+        highTip: 'Vahva lajitehokkuus → kyykkyvoiman kasvattaminen tuo suoraan uusia kiloja tempaukseen.'
+      },
+      {
+        label: 'Työntö / Etukyykky',
+        num: cj,
+        den: fs,
+        target: '80–88 %',
+        low: 78,
+        high: 90,
+        lowTip: 'Etukyykky vahva työntöön nähden → panosta rinnallevedon nopeuteen ja ylöstyöntöön.',
+        okTip: 'Tasapainoinen työntö–etukyykky-suhde.',
+        highTip: 'Työntö lähellä etukyykkyä → etukyykyn vahvistaminen antaa lisää reserviä.'
+      },
+      {
+        label: 'Etukyykky / Takakyykky',
+        num: fs,
+        den: bs,
+        target: '82–88 %',
+        low: 80,
+        high: 90,
+        lowTip: 'Etukyykky jäljessä takakyykkyä → vahvista keskivartaloa, etureisiä ja pystyasentoa.',
+        okTip: 'Hyvä kyykkytasapaino.',
+        highTip: 'Erittäin vahva etukyykky suhteessa takakyykkyyn.'
+      }
+    ];
+
+    const computed = specs
+      .filter((s) => s.num > 0 && s.den > 0)
+      .map((s) => {
+        const pct = Math.round((s.num / s.den) * 100);
+        let statusClass = 'is-good';
+        let badgeClass = 'badge-green';
+        let badgeText = 'Tasapainossa';
+        let tip = s.okTip;
+        if (pct < s.low) {
+          statusClass = 'is-warn';
+          badgeClass = 'badge-amber';
+          badgeText = 'Lajipotentiaalia';
+          tip = s.lowTip;
+        } else if (pct > s.high) {
+          statusClass = 'is-warn';
+          badgeClass = 'badge-blue';
+          badgeText = 'Voimapotentiaalia';
+          tip = s.highTip;
+        }
+        return {
+          label: s.label,
+          num: s.num,
+          den: s.den,
+          pct: pct,
+          target: s.target,
+          statusClass: statusClass,
+          badgeClass: badgeClass,
+          badgeText: badgeText,
+          tip: tip
+        };
+      });
+
+    if (!computed.length) return '';
+
+    // Koostetaan tiivis yhteenvetovinkki
+    const lowTech = computed.filter((c) => c.badgeText === 'Lajipotentiaalia');
+    const needStrength = computed.filter((c) => c.badgeText === 'Voimapotentiaalia');
+    let summaryText = 'Lajisuhteet ovat hyvin tasapainossa — jatka nykyistä monipuolista ohjelmaa.';
+    if (lowTech.length >= 2 || computed.some((c) => c.label === 'Tempaus / Takakyykky' && c.badgeText === 'Lajipotentiaalia')) {
+      summaryText = 'Voimataso on selvästi lajituloksia edellä. Omassa harjoituksessa kannattaa painottaa lajitekniikkaa, allemenoja ja nopeutta kyykkyvolyymin kasvattamisen sijaan.';
+    } else if (needStrength.length >= 2) {
+      summaryText = 'Lajitehokkuus on korkea suhteessa perusvoimaan — perusvoiman (kyykyt ja vedot) kasvattaminen tuo todennäköisesti nopeimmin uusia kiloja.';
+    }
+
+    const itemsHtml =
+      '<div class="ratio-grid">' +
+      computed.map((c) =>
+        '<div class="ratio-item">' +
+          '<div class="ratio-head tabular">' +
+            '<strong style="font-size:0.86rem;">' + escapeHtml(c.label) + '</strong>' +
+            '<span class="ratio-pct">' + c.pct + ' %</span>' +
+          '</div>' +
+          '<div class="muted small tabular" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+            '<span>' + c.num + ' / ' + c.den + ' kg · tavoite ' + c.target + '</span>' +
+            '<span class="badge ' + c.badgeClass + '">' + c.badgeText + '</span>' +
+          '</div>' +
+          '<div class="ratio-bar-track"><div class="ratio-bar-fill ' + c.statusClass + '" style="width:' + Math.min(100, c.pct) + '%"></div></div>' +
+          '<div class="muted small">' + escapeHtml(c.tip) + '</div>' +
+        '</div>'
+      ).join('') +
+      '</div>' +
+      '<div class="ratio-summary-note"><strong>Yhteenveto:</strong> ' + escapeHtml(summaryText) + '</div>';
+
+    if (asDrawer) {
+      return (
+        '<details class="athlete-details-drawer">' +
+          '<summary>Lajisuhdeanalyysi (1RM-suhteet · ' + computed.length + ')</summary>' +
+          '<div style="margin-top:6px;">' + itemsHtml + '</div>' +
+        '</details>'
+      );
+    }
+
+    return (
+      '<section class="card">' +
+        '<h3 style="font-size:1.45rem;margin-bottom:4px;">Lajisuhdeanalyysi (1RM-suhteet)</h3>' +
+        '<p class="muted small" style="margin-bottom:4px;">Vertaa lajituloksiasi ja perusvoimatasoasi painonnoston viitearvoihin — auttaa kohdentamaan Oman harjoituksen oikeisiin heikkouksiin.</p>' +
+        itemsHtml +
+      '</section>'
+    );
   }
 
   function renderPrHistoryCardHtml(prList) {
@@ -4130,6 +4568,8 @@
               '<summary>Viimeisimmät treenilokit (' + athLogs.length + ')</summary>' +
               logsListHtml +
             '</details>' +
+
+            renderLiftRatiosCardHtml(ath, true) +
 
             '<details class="athlete-details-drawer" data-coach-pr-drawer="' + safeId + '" ' + (state.coachOpenPrDrawers[ath.athlete_id] ? 'open' : '') + '>' +
               '<summary>Ennätyshistoria & kehitys (' + athPrs.length + ')</summary>' +
