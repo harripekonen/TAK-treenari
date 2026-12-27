@@ -1458,16 +1458,20 @@
     const orderedWorkouts = orderWorkoutsWithCustomSlots(state.workouts);
 
     const cadenceInfo = computeOmaCadence(state.logs);
+    const readinessSig = evaluateReadinessAndCadence(state.logs, orderedWorkouts);
+    const showOmaDue = cadenceInfo.isDue && !readinessSig.lowCadence;
     const omaBannerHtml =
-      '<div class="oma-banner ' + (cadenceInfo.isDue ? 'is-due' : '') + '">' +
+      '<div class="oma-banner ' + (showOmaDue ? 'is-due' : '') + '">' +
         '<div>' +
           '<strong style="font-size:0.9rem;color:var(--tak-navy);">Oma harjoitus (rytmi 3–4 : 1)</strong>' +
           '<div class="muted small tabular">' +
-            'Toma-treenejä edellisen oman jälkeen: <strong>' + cadenceInfo.tomaSinceOma + '</strong>' +
-            (cadenceInfo.isDue ? ' · <strong>Nyt hyvä väli omalle harjoitukselle!</strong>' : '') +
+            (readinessSig.lowCadence
+              ? 'Harjoitustahti ~<strong>' + readinessSig.avgPerWeek + ' krt/vko</strong> (viim. 2 vko) — pidä fokus ryhmän runko-ohjelmassa, Oma harjoitus kannattaa jättää nyt väliin.'
+              : 'Toma-treenejä edellisen oman jälkeen: <strong>' + cadenceInfo.tomaSinceOma + '</strong>' +
+                (showOmaDue ? ' · <strong>Nyt hyvä väli omalle harjoitukselle!</strong>' : '')) +
           '</div>' +
         '</div>' +
-        '<button type="button" id="toggle-oma-builder-btn" class="btn ' + (state.omaBuilderOpen ? 'btn-secondary' : 'btn-primary') + ' btn-sm">' +
+        '<button type="button" id="toggle-oma-builder-btn" class="btn ' + (state.omaBuilderOpen ? 'btn-secondary' : (readinessSig.lowCadence ? 'btn-secondary' : 'btn-primary')) + ' btn-sm">' +
           (state.omaBuilderOpen ? 'Sulje apuri' : '+ Suunnittele Oma harjoitus') +
         '</button>' +
       '</div>';
