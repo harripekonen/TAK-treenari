@@ -1608,16 +1608,10 @@
     // Päivän kunto -tarkistus, 2 krt/vko -rytmiehdotus & reaaliaikainen AI-kevennys
     html += renderReadinessAndCadenceHtml(state.logs || [], orderedWorkouts, activeWorkout);
 
-    // Tangon painon valinta levypainovihjeelle
-    html +=
-      '<div class="bar-toggle-row">' +
-        '<span>Levypainovihje:</span>' +
-        '<button type="button" class="bar-pill ' + (state.barWeight === 20 ? 'is-active' : '') + '" data-bar-weight="20">20 kg tanko</button>' +
-        '<button type="button" class="bar-pill ' + (state.barWeight === 15 ? 'is-active' : '') + '" data-bar-weight="15">15 kg tanko</button>' +
-      '</div>';
-
     // Liikekortit
     let displayOrder = 0;
+    let totalMisses = 0;
+    const missDetails = [];
     exercises.forEach((ex, exIdx) => {
       if (!isExVisible(ex)) return;
       displayOrder++;
@@ -1691,11 +1685,17 @@
         const key = exIdx + ':' + sIdx;
         const isDone = Boolean(s.done);
         const isSkipped = Boolean(s.skipped);
+        const misses = Math.max(0, Number(s.misses) || 0);
+        if (misses > 0) {
+          totalMisses += misses;
+          missDetails.push(displayName + ' (Sarja ' + (sIdx + 1) + ': ' + misses + ')');
+        }
         const isModified = !s.extra && (
           String(s.reps || '') !== String(s.planned_reps || '') ||
           String(s.weight_kg || '') !== String(s.planned_weight_kg || '')
         );
-        const plateText = formatPlateHint(Number(String(s.weight_kg || '').replace(',', '.')), state.barWeight);
+        const repsStr = String(s.reps || '');
+        const repsCh = Math.min(14, Math.max(7, repsStr.length + 2));
         const rowCls = 'set-row' + (isDone ? ' is-done' : '') + (isSkipped ? ' is-skipped' : '');
 
         html +=
@@ -1711,6 +1711,7 @@
                     (s.pct ? '<span class="set-pct">' + escapeHtml(String(s.pct)) + '</span>' : '') +
                     (s.extra ? '<span class="badge badge-blue">Lisäsarja</span>' : '') +
                     (isSkipped ? '<span class="badge badge-gold">Ohitettu</span>' : '') +
+                    (misses > 0 ? '<span class="badge badge-red">' + misses + (misses === 1 ? ' pummi' : ' pummia') + '</span>' : '') +
                     (isModified && !isSkipped ? '<span class="badge badge-neutral">Muokattu</span>' : '') +
                   '</div>' +
                 '</div>' +
@@ -1718,7 +1719,7 @@
               '<div class="set-inputs-wrap">' +
                 '<label class="set-mini-field">' +
                   '<span>Toistot</span>' +
-                  '<input type="text" inputmode="text" class="set-mini-input tabular" data-edit-reps="' + key + '" value="' + escapeHtml(String(s.reps || '')) + '" aria-label="Sarja ' + (sIdx + 1) + ' toistot">' +
+                  '<input type="text" inputmode="text" class="set-mini-input is-reps tabular" style="width:' + repsCh + 'ch" data-edit-reps="' + key + '" value="' + escapeHtml(repsStr) + '" aria-label="Sarja ' + (sIdx + 1) + ' toistot">' +
                 '</label>' +
                 '<label class="set-mini-field">' +
                   '<span>kg</span>' +
@@ -1727,8 +1728,15 @@
               '</div>' +
             '</div>' +
             '<div class="set-row-footer">' +
-              '<span class="set-plates tabular" data-plate-hint="' + key + '">' + escapeHtml(plateText || '') + '</span>' +
               '<div class="set-actions">' +
+                '<span class="set-miss-group">' +
+                  '<button type="button" class="set-action-btn ' + (misses > 0 ? 'is-miss' : '') + '" data-miss-inc="' + key + '" title="Merkitse pummi tälle sarjalle">' +
+                    (misses > 0 ? 'Pummi ×' + misses : 'Pummi') +
+                  '</button>' +
+                  (misses > 0
+                    ? '<button type="button" class="set-action-btn" data-miss-dec="' + key + '" aria-label="Vähennä sarjan pummeja" title="Vähennä pummi">−</button>'
+                    : '') +
+                '</span>' +
                 '<button type="button" class="set-action-btn ' + (isSkipped ? 'is-active' : '') + '" data-skip-set="' + key + '">' +
                   (isSkipped ? 'Palauta' : 'Ohita sarja') +
                 '</button>' +
@@ -1744,8 +1752,8 @@
       html += '</section>';
     });
 
-    // Treenin kirjauslomake
-    html += renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets, skippedSets);
+    // Treenin kirjauslomake (pummit lasketaan automaattisesti sarjoilta)
+    html += renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets, skippedSets, totalMisses, missDetails);
 
     // Koko harjoituksen ohittaminen
     html +=
@@ -2532,8 +2540,10 @@
     return fresh;
   }
 
-  function renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets, skippedSets) {
+  function renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets, skippedSets, totalMisses, missDetails) {
     const d = state.logDraft;
+    const missCount = Math.max(0, Number(totalMisses) || 0);
+    const missList = Array.isArray(missDetails) ? missDetails : [];
 
     let readinessBtns = '';
     for (let i = 1; i <= 5; i++) {
@@ -2558,7 +2568,7 @@
         '<p class="muted small" style="margin-bottom:14px;">' +
           'Tallentaa toteutuneet sarjat (<strong>' + doneSets + '/' + totalSets + '</strong>' +
           (skippedSets ? ', ' + skippedSets + ' ohitettu' : '') +
-          '), muokatut kilot/toistot sekä tuntemukset suoraan Google Sheetsiin.' +
+          '), muokatut kilot/toistot, sarjakohtaiset pummit sekä tuntemukset suoraan Google Sheetsiin.' +
         '</p>' +
         '<form id="workout-log-form">' +
           '<div class="field">' +
@@ -2567,21 +2577,48 @@
           '</div>' +
 
           '<div class="field">' +
-            '<label>Vireystila ennen treeniä (1–5)</label>' +
+            '<div class="label-with-help">' +
+              '<label>Vireystila ennen treeniä (1–5)</label>' +
+              '<button type="button" class="help-toggle-btn" data-help-toggle="help-readiness" aria-expanded="false" aria-controls="help-readiness" aria-label="Lisätietoa vireystilasta">?</button>' +
+            '</div>' +
+            '<div id="help-readiness" class="scale-help-box hidden">' +
+              '<strong>Miten arvioit vireystilan ennen alkulämmittelyä?</strong>' +
+              '<ul>' +
+                '<li><strong>1 · Uupunut:</strong> Huono uni, kova väsymys tai sairastelusta toipuminen</li>' +
+                '<li><strong>2 · Väsynyt:</strong> Kroppa raskas, tavanomaista heikompi vireys</li>' +
+                '<li><strong>3 · Normaali:</strong> Peruspäivä, valmis tekemään suunnitellun treenin</li>' +
+                '<li><strong>4 · Hyvä:</strong> Virkeä olo, hyvä keskittyminen ja terävyys</li>' +
+                '<li><strong>5 · Huippu:</strong> Erinomainen palautuminen ja paras vireys</li>' +
+              '</ul>' +
+            '</div>' +
             '<div class="scale-group scale-5">' + readinessBtns + '</div>' +
           '</div>' +
 
           '<div class="field">' +
-            '<label>Koettu rasitus / RPE (1–10)</label>' +
+            '<div class="label-with-help">' +
+              '<label>Koettu rasitus / RPE (1–10)</label>' +
+              '<button type="button" class="help-toggle-btn" data-help-toggle="help-rpe" aria-expanded="false" aria-controls="help-rpe" aria-label="Lisätietoa RPE-asteikosta">?</button>' +
+            '</div>' +
+            '<div id="help-rpe" class="scale-help-box hidden">' +
+              '<strong>RPE (Rating of Perceived Exertion) kuvaa koko treenin rasittavuutta:</strong>' +
+              '<ul>' +
+                '<li><strong>1–4 · Kevyt:</strong> Helppo tekniikka- tai palauttava treeni, paljon varaa</li>' +
+                '<li><strong>5–6 · Kohtalainen:</strong> Hallittu kuorma, useita toistoja varastossa</li>' +
+                '<li><strong>7 · Melko kova:</strong> Tuntuu työltä, nostot pysyvät puhtaina (2–3 toistoa varaa)</li>' +
+                '<li><strong>8 · Kova:</strong> Haastava treeni, n. 1–2 toistoa varaa kovimmassa sarjassa</li>' +
+                '<li><strong>9 · Erittäin kova:</strong> Lähellä rajaa (ehdottaa jatkossa kevennystä)</li>' +
+                '<li><strong>10 · Maksimi:</strong> Kaikki pelissä / ennätys- tai kisarasitus</li>' +
+              '</ul>' +
+            '</div>' +
             '<div class="scale-group scale-10">' + rpeBtns + '</div>' +
           '</div>' +
 
           '<div class="field">' +
-            '<label>Pummien määrä (kpl)</label>' +
-            '<div class="stepper-row">' +
-              '<button type="button" class="stepper-btn" id="misses-dec" aria-label="Vähennä pummeja">−</button>' +
-              '<span class="stepper-val tabular" id="misses-val">' + escapeHtml(String(d.pummit_kpl)) + '</span>' +
-              '<button type="button" class="stepper-btn" id="misses-inc" aria-label="Lisää pummeja">+</button>' +
+            '<label>Pummit (merkitään sarjakohtaisesti yltä)</label>' +
+            '<div class="misses-auto-summary tabular ' + (missCount > 0 ? 'has-misses' : '') + '">' +
+              (missCount > 0
+                ? '<strong>Yhteensä ' + missCount + (missCount === 1 ? ' pummi' : ' pummia') + ':</strong> ' + escapeHtml(missList.join(' · '))
+                : '<strong>0 pummia</strong> — jos jossain sarjassa tulee pummi, paina kyseisen sarjan <em>Pummi</em>-nappia.') +
             '</div>' +
           '</div>' +
 
@@ -2717,17 +2754,40 @@
       });
     });
 
-    // Toistojen muokkaus suoraan sarjarivillä (ei pudota fokusta)
+    // Sarjakohtaiset pummit (+1 / -1)
+    document.querySelectorAll('[data-miss-inc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const parts = btn.getAttribute('data-miss-inc').split(':');
+        const s = draft[Number(parts[0])][Number(parts[1])];
+        s.misses = Math.min(10, (Number(s.misses) || 0) + 1);
+        saveDraft();
+        renderWorkoutsPanel();
+      });
+    });
+
+    document.querySelectorAll('[data-miss-dec]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const parts = btn.getAttribute('data-miss-dec').split(':');
+        const s = draft[Number(parts[0])][Number(parts[1])];
+        s.misses = Math.max(0, (Number(s.misses) || 0) - 1);
+        saveDraft();
+        renderWorkoutsPanel();
+      });
+    });
+
+    // Toistojen muokkaus suoraan sarjarivillä (ei pudota fokusta, dynaaminen leveys)
     document.querySelectorAll('[data-edit-reps]').forEach((input) => {
       input.addEventListener('input', function () {
         const parts = input.getAttribute('data-edit-reps').split(':');
         const s = draft[Number(parts[0])][Number(parts[1])];
         s.reps = input.value;
+        const ch = Math.min(14, Math.max(7, String(input.value || '').length + 2));
+        input.style.width = ch + 'ch';
         saveDraft();
       });
     });
 
-    // Painon muokkaus suoraan sarjarivillä + live levypainovihjeen päivitys
+    // Painon muokkaus suoraan sarjarivillä
     document.querySelectorAll('[data-edit-weight]').forEach((input) => {
       input.addEventListener('input', function () {
         const key = input.getAttribute('data-edit-weight');
@@ -2735,10 +2795,6 @@
         const s = draft[Number(parts[0])][Number(parts[1])];
         s.weight_kg = input.value;
         saveDraft();
-        const hintEl = document.querySelector('[data-plate-hint="' + key + '"]');
-        if (hintEl) {
-          hintEl.textContent = formatPlateHint(Number(String(input.value).replace(',', '.')), state.barWeight) || '';
-        }
       });
     });
 
@@ -2949,19 +3005,17 @@
       });
     });
 
-    const decBtn = document.getElementById('misses-dec');
-    const incBtn = document.getElementById('misses-inc');
-    const missesVal = document.getElementById('misses-val');
-    if (decBtn && incBtn && missesVal) {
-      decBtn.addEventListener('click', () => {
-        state.logDraft.pummit_kpl = Math.max(0, state.logDraft.pummit_kpl - 1);
-        missesVal.textContent = String(state.logDraft.pummit_kpl);
+    // Kosketusnäyttöystävälliset ?-ohjepainikkeet (Vireystila & RPE)
+    document.querySelectorAll('[data-help-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.getAttribute('data-help-toggle');
+        const box = targetId ? document.getElementById(targetId) : null;
+        if (!box) return;
+        const willOpen = box.classList.contains('hidden');
+        box.classList.toggle('hidden', !willOpen);
+        btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
       });
-      incBtn.addEventListener('click', () => {
-        state.logDraft.pummit_kpl = Math.min(30, state.logDraft.pummit_kpl + 1);
-        missesVal.textContent = String(state.logDraft.pummit_kpl);
-      });
-    }
+    });
 
     const succEl = document.getElementById('log-successes');
     const chalEl = document.getElementById('log-challenges');
@@ -2982,6 +3036,7 @@
         let completedSets = 0;
         let totalSets = 0;
         let skippedSets = 0;
+        let totalMisses = 0;
 
         const actualExercises = [];
         exercises.forEach((ex, exIdx) => {
@@ -2999,6 +3054,8 @@
               totalSets++;
               if (s.done) completedSets++;
               if (s.skipped) skippedSets++;
+              const m = Math.max(0, Number(s.misses) || 0);
+              totalMisses += m;
               return {
                 reps: s.reps,
                 pct: s.pct,
@@ -3007,7 +3064,8 @@
                 planned_weight_kg: s.planned_weight_kg,
                 done: Boolean(s.done),
                 skipped: Boolean(s.skipped),
-                extra: Boolean(s.extra)
+                extra: Boolean(s.extra),
+                misses: m
               };
             })
           });
@@ -3018,6 +3076,7 @@
           completed_sets: completedSets,
           skipped_sets: skippedSets,
           total_sets: totalSets,
+          total_misses: totalMisses,
           exercises: actualExercises
         };
 
@@ -3028,7 +3087,7 @@
             suoritettu_pvm: state.logDraft.suoritettu_pvm || todayIso(),
             vireystila_1_5: state.logDraft.vireystila_1_5,
             rpe_1_10: state.logDraft.rpe_1_10,
-            pummit_kpl: state.logDraft.pummit_kpl,
+            pummit_kpl: totalMisses,
             onnistumiset_huomiot: state.logDraft.onnistumiset_huomiot,
             haasteet_kivut: state.logDraft.haasteet_kivut,
             toteutunut_json: JSON.stringify(actualPayload)
