@@ -77,6 +77,10 @@
     selectedWorkoutId: null,
     barWeight: Number(localStorage.getItem(STORAGE_KEYS.BAR_WEIGHT) || 20),
     setProgress: loadJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, {}),
+    exerciseCollapsed: {},
+    editingSetKey: null,
+    openSetMenuKey: null,
+    logModalOpen: false,
     logDraft: {
       suoritettu_pvm: todayIso(),
       vireystila_1_5: 4,
@@ -1419,28 +1423,7 @@
         '</div>';
     }
 
-    // 3. 2 krt/vko -harjoitustahti → ehdota Oman harjoituksen tai välitreenin skippaamista
-    if (sig.lowCadence) {
-      const omaTitle = sig.upcomingOma
-        ? ((sig.upcomingOma.treeni || safeParseJson(sig.upcomingOma.treeni_json) || {}).title || 'Oma harjoitus')
-        : '';
-      alertsHtml +=
-        '<div class="smart-signal-card is-info">' +
-          '<div class="smart-signal-body">' +
-            '<strong>Harjoitustahti ~' + sig.avgPerWeek + ' krt/vko (viim. 2 vko)</strong>' +
-            '<p class="small">' +
-              (sig.upcomingOma
-                ? 'Pysyäksesi ryhmän runko-ohjelman tahdissa suosittelemme ohittamaan <strong>' + escapeHtml(omaTitle) + '</strong> -harjoituksen.'
-                : 'Kun treenejä kertyy n. 2 krt/vko, voit tarvittaessa ohittaa yhden välitreenin pysyäksesi ryhmän tahdissa.') +
-            '</p>' +
-          '</div>' +
-          (sig.upcomingOma
-            ? '<button type="button" class="btn btn-sm btn-secondary" id="cadence-skip-oma-btn" data-oma-workout-id="' + escapeHtml(sig.upcomingOma.workout_id) + '" data-oma-workout-title="' + escapeHtml(omaTitle) + '">Ohita Oma harjoitus</button>'
-            : '<button type="button" class="btn btn-sm btn-secondary" id="cadence-open-skip-btn">Ohita tämä treeni…</button>') +
-        '</div>';
-    }
-
-    // 4. Päivän kunto -pikatarkistus & reaaliaikainen AI-mukautus (aina saatavilla)
+    // 3. Päivän kunto -pikatarkistus & reaaliaikainen AI-mukautus (aina saatavilla)
     const drawerHtml =
       '<details class="athlete-details-drawer ai-readiness-drawer">' +
         '<summary>' + iconSpark() + ' Päivän kunto – Mukauta tämä treeni AI:lla (kipeänä, väsynyt, kolotus…)</summary>' +
@@ -1593,22 +1576,22 @@
         '</section>';
     }
 
-    // Korostettu AI-muutokset -yhteenveto
+    // Oletuksena suljettu AI-muutokset -haitari (accordion)
     if (activeWorkout.ai_muutokset) {
       html +=
-        '<div class="ai-summary-card">' +
-          '<div class="ai-summary-head">' +
-            iconSpark() +
-            '<span>AI-yksilöinti tähän harjoitukseen</span>' +
-          '</div>' +
+        '<details class="ai-summary-card ai-summary-accordion">' +
+          '<summary class="ai-summary-head">' +
+            '<span class="ai-summary-head-left">' + iconSpark() + '<span>AI-yksilöinti tähän harjoitukseen</span></span>' +
+            '<span class="ai-summary-chevron" aria-hidden="true">▾</span>' +
+          '</summary>' +
           '<p>' + escapeHtml(activeWorkout.ai_muutokset) + '</p>' +
-        '</div>';
+        '</details>';
     }
 
-    // Päivän kunto -tarkistus, 2 krt/vko -rytmiehdotus & reaaliaikainen AI-kevennys
+    // Päivän kunto -tarkistus & reaaliaikainen AI-kevennys
     html += renderReadinessAndCadenceHtml(state.logs || [], orderedWorkouts, activeWorkout);
 
-    // Liikekortit
+    // Suljettavat liikekortit (accordion) + tiiviit sarjarivit
     let displayOrder = 0;
     let totalMisses = 0;
     const missDetails = [];
@@ -1626,134 +1609,182 @@
         ? ('Kyykky #' + selectedSquat.id + ': ' + selectedSquat.lift + (selectedSquat.note ? ' (' + selectedSquat.note + ')' : ''))
         : (ex.name || 'Liike');
 
+      const exTotal = exSets.length;
+      let exDone = 0;
+      let exHandled = 0;
+      exSets.forEach((s, sIdx) => {
+        if (s.done) exDone++;
+        if (s.done || s.skipped) exHandled++;
+        const m = Math.max(0, Number(s.misses) || 0);
+        if (m > 0) {
+          totalMisses += m;
+          missDetails.push(displayName + ' (Sarja ' + (sIdx + 1) + ': ' + m + ')');
+        }
+      });
+      const exComplete = exTotal > 0 && exHandled === exTotal;
+      const collapseKey = activeWorkout.workout_id + ':' + exIdx;
+      const isCollapsed = state.exerciseCollapsed[collapseKey] !== undefined
+        ? Boolean(state.exerciseCollapsed[collapseKey])
+        : exComplete;
+
       html +=
-        '<section class="exercise-card">' +
-          '<div class="exercise-header">' +
+        '<section class="exercise-card ' + (isCollapsed ? 'is-collapsed' : '') + (exComplete ? ' is-complete' : '') + '">' +
+          '<button type="button" class="exercise-header-btn" data-toggle-exercise="' + exIdx + '" aria-expanded="' + (!isCollapsed ? 'true' : 'false') + '">' +
             '<div class="exercise-title-group">' +
-              '<span class="exercise-order">' + escapeHtml(String(hasCompToggle ? displayOrder : (ex.order || exIdx + 1))) + '</span>' +
-              '<div>' +
+              '<span class="exercise-order ' + (exComplete ? 'is-complete' : '') + '">' +
+                (exComplete ? iconCheck() : escapeHtml(String(hasCompToggle ? displayOrder : (ex.order || exIdx + 1)))) +
+              '</span>' +
+              '<div class="exercise-title-text">' +
                 '<h3 class="exercise-name">' + escapeHtml(displayName) + '</h3>' +
-                (refLabel
+                (!isCollapsed && refLabel
                   ? '<p class="exercise-ref tabular">Viitemaksimi: ' + escapeHtml(refLabel) + (refMaxVal ? ' (' + escapeHtml(refMaxVal) + ')' : '') + '</p>'
                   : '') +
               '</div>' +
             '</div>' +
-          '</div>';
+            '<div class="exercise-header-right tabular">' +
+              '<span class="exercise-progress-pill ' + (exComplete ? 'is-complete' : '') + '">' + exDone + '/' + exTotal + '</span>' +
+              '<span class="exercise-chevron" aria-hidden="true">' + (isCollapsed ? '▸' : '▾') + '</span>' +
+            '</div>' +
+          '</button>';
 
-      if (hasSquatPicker) {
-        const squatOpts = SQUAT_PROGRAM_LIST.map((item) => {
-          const setsTxt = item.sets.map((st) => st.pct + '×' + st.reps).join(', ');
-          const sel = selectedSquatId === item.id ? ' selected' : '';
-          return (
-            '<option value="' + item.id + '"' + sel + '>' +
-              item.id + '. ' + escapeHtml(item.lift) + ' — ' + escapeHtml(setsTxt) + (item.note ? ' (' + escapeHtml(item.note) + ')' : '') +
-            '</option>'
+      if (!isCollapsed) {
+        html += '<div class="exercise-body">';
+
+        if (hasSquatPicker) {
+          const squatOpts = SQUAT_PROGRAM_LIST.map((item) => {
+            const setsTxt = item.sets.map((st) => st.pct + '×' + st.reps).join(', ');
+            const sel = selectedSquatId === item.id ? ' selected' : '';
+            return (
+              '<option value="' + item.id + '"' + sel + '>' +
+                item.id + '. ' + escapeHtml(item.lift) + ' — ' + escapeHtml(setsTxt) + (item.note ? ' (' + escapeHtml(item.note) + ')' : '') +
+              '</option>'
+            );
+          }).join('');
+
+          html +=
+            '<div class="field" style="margin:6px 0 10px;padding:10px 12px;background:var(--bg-inset);border-radius:var(--radius-sm);">' +
+              '<label for="squat-picker-' + exIdx + '" style="font-weight:700;color:var(--tak-navy);">Valitse kyykkyohjelman harjoitus (10–30)</label>' +
+              '<select id="squat-picker-' + exIdx + '" data-squat-picker="' + exIdx + '">' +
+                '<option value="">Valitse vuorossa oleva etu- tai takakyykky…</option>' +
+                squatOpts +
+              '</select>' +
+            '</div>';
+        }
+
+        if (ex.coach_note || ex.ai_note) {
+          html += '<div class="note-stack">';
+          if (ex.coach_note) {
+            html +=
+              '<div class="coach-note-box">' +
+                '<span class="note-label">Valmentaja</span>' +
+                escapeHtml(ex.coach_note) +
+              '</div>';
+          }
+          if (ex.ai_note) {
+            html +=
+              '<div class="ai-note-box">' +
+                '<span class="note-label">AI-huomio</span>' +
+                escapeHtml(ex.ai_note) +
+              '</div>';
+          }
+          html += '</div>';
+        }
+
+        html += '<div class="set-list">';
+        exSets.forEach((s, sIdx) => {
+          const key = exIdx + ':' + sIdx;
+          const isDone = Boolean(s.done);
+          const isSkipped = Boolean(s.skipped);
+          const misses = Math.max(0, Number(s.misses) || 0);
+          const isEditing = state.editingSetKey === key;
+          const isMenuOpen = state.openSetMenuKey === key;
+          const isModified = !s.extra && (
+            String(s.reps || '') !== String(s.planned_reps || '') ||
+            String(s.weight_kg || '') !== String(s.planned_weight_kg || '')
           );
-        }).join('');
+          const repsStr = String(s.reps || '');
+          const weightStr = String(s.weight_kg || '');
+          const repsCh = Math.min(13, Math.max(6, repsStr.length + 2));
+          const rowCls = 'set-row is-compact' + (isDone ? ' is-done' : '') + (isSkipped ? ' is-skipped' : '') + (isMenuOpen ? ' has-menu-open' : '');
 
-        html +=
-          '<div class="field" style="margin:8px 0 10px;padding:10px 12px;background:var(--bg-inset);border-radius:var(--radius-sm);">' +
-            '<label for="squat-picker-' + exIdx + '" style="font-weight:700;color:var(--tak-navy);">Valitse kyykkyohjelman harjoitus (10–30)</label>' +
-            '<select id="squat-picker-' + exIdx + '" data-squat-picker="' + exIdx + '">' +
-              '<option value="">Valitse vuorossa oleva etu- tai takakyykky…</option>' +
-              squatOpts +
-            '</select>' +
-          '</div>';
-      }
-
-      if (ex.coach_note || ex.ai_note) {
-        html += '<div class="note-stack">';
-        if (ex.coach_note) {
           html +=
-            '<div class="coach-note-box">' +
-              '<span class="note-label">Valmentaja</span>' +
-              escapeHtml(ex.coach_note) +
-            '</div>';
-        }
-        if (ex.ai_note) {
-          html +=
-            '<div class="ai-note-box">' +
-              '<span class="note-label">AI-huomio</span>' +
-              escapeHtml(ex.ai_note) +
-            '</div>';
-        }
-        html += '</div>';
-      }
-
-      html += '<div class="set-list">';
-      exSets.forEach((s, sIdx) => {
-        const key = exIdx + ':' + sIdx;
-        const isDone = Boolean(s.done);
-        const isSkipped = Boolean(s.skipped);
-        const misses = Math.max(0, Number(s.misses) || 0);
-        if (misses > 0) {
-          totalMisses += misses;
-          missDetails.push(displayName + ' (Sarja ' + (sIdx + 1) + ': ' + misses + ')');
-        }
-        const isModified = !s.extra && (
-          String(s.reps || '') !== String(s.planned_reps || '') ||
-          String(s.weight_kg || '') !== String(s.planned_weight_kg || '')
-        );
-        const repsStr = String(s.reps || '');
-        const repsCh = Math.min(14, Math.max(7, repsStr.length + 2));
-        const rowCls = 'set-row' + (isDone ? ' is-done' : '') + (isSkipped ? ' is-skipped' : '');
-
-        html +=
-          '<div class="' + rowCls + '" data-set-row="' + key + '">' +
-            '<div class="set-row-main">' +
-              '<div class="set-left">' +
-                '<button type="button" class="set-check-btn" data-toggle-set="' + key + '" aria-pressed="' + (isDone ? 'true' : 'false') + '" aria-label="Kuittaa sarja ' + (sIdx + 1) + '">' +
-                  iconCheck() +
-                '</button>' +
-                '<div class="set-meta">' +
+            '<div class="' + rowCls + '" data-set-row="' + key + '">' +
+              '<div class="set-compact-main">' +
+                '<div class="set-left">' +
+                  '<button type="button" class="set-check-btn is-compact" data-toggle-set="' + key + '" aria-pressed="' + (isDone ? 'true' : 'false') + '" aria-label="Kuittaa sarja ' + (sIdx + 1) + '">' +
+                    iconCheck() +
+                  '</button>' +
                   '<div class="set-label-line tabular">' +
-                    '<span>Sarja ' + (sIdx + 1) + '</span>' +
+                    '<span class="set-num">' + (sIdx + 1) + '.</span>' +
                     (s.pct ? '<span class="set-pct">' + escapeHtml(String(s.pct)) + '</span>' : '') +
-                    (s.extra ? '<span class="badge badge-blue">Lisäsarja</span>' : '') +
+                    (s.extra ? '<span class="badge badge-blue">Lisä</span>' : '') +
                     (isSkipped ? '<span class="badge badge-gold">Ohitettu</span>' : '') +
                     (misses > 0 ? '<span class="badge badge-red">' + misses + (misses === 1 ? ' pummi' : ' pummia') + '</span>' : '') +
                     (isModified && !isSkipped ? '<span class="badge badge-neutral">Muokattu</span>' : '') +
                   '</div>' +
                 '</div>' +
+                '<div class="set-compact-right tabular">' +
+                  (isEditing
+                    ? '<div class="set-inline-editor">' +
+                        '<input type="text" inputmode="text" class="set-inline-input is-reps tabular" style="width:' + repsCh + 'ch" data-edit-reps="' + key + '" value="' + escapeHtml(repsStr) + '" placeholder="toistot" aria-label="Toistot">' +
+                        '<input type="number" step="0.5" min="0" max="400" inputmode="decimal" class="set-inline-input is-weight tabular" data-edit-weight="' + key + '" value="' + escapeHtml(weightStr) + '" placeholder="kg" aria-label="Paino kg">' +
+                        '<button type="button" class="set-inline-ok" data-finish-edit-set>OK</button>' +
+                      '</div>'
+                    : '<button type="button" class="set-inline-val is-reps" data-start-edit-set="' + key + '" data-focus-field="reps" title="Napauta muokataksesi toistoja">' +
+                        escapeHtml(repsStr || '–') +
+                      '</button>' +
+                      '<button type="button" class="set-inline-val is-weight" data-start-edit-set="' + key + '" data-focus-field="weight" title="Napauta muokataksesi kiloja">' +
+                        (weightStr ? escapeHtml(weightStr) + ' kg' : '– kg') +
+                      '</button>') +
+                  '<div class="set-menu-wrap">' +
+                    '<button type="button" class="set-menu-btn" data-toggle-set-menu="' + key + '" aria-expanded="' + (isMenuOpen ? 'true' : 'false') + '" aria-label="Sarjan toiminnot">⋮</button>' +
+                    (isMenuOpen
+                      ? '<div class="set-menu-popover" role="menu">' +
+                          '<button type="button" class="set-menu-item is-danger" data-miss-inc="' + key + '">Pummi (+1)</button>' +
+                          (misses > 0
+                            ? '<button type="button" class="set-menu-item" data-miss-dec="' + key + '">Vähennä pummi (−1)</button>'
+                            : '') +
+                          '<button type="button" class="set-menu-item" data-start-edit-set="' + key + '" data-focus-field="weight">Muokkaa toistot / kg</button>' +
+                          '<button type="button" class="set-menu-item" data-skip-set="' + key + '">' + (isSkipped ? 'Palauta sarja' : 'Ohita sarja') + '</button>' +
+                          (s.extra
+                            ? '<button type="button" class="set-menu-item is-danger" data-remove-set="' + key + '">Poista lisäsarja</button>'
+                            : '') +
+                        '</div>'
+                      : '') +
+                  '</div>' +
+                '</div>' +
               '</div>' +
-              '<div class="set-inputs-wrap">' +
-                '<label class="set-mini-field">' +
-                  '<span>Toistot</span>' +
-                  '<input type="text" inputmode="text" class="set-mini-input is-reps tabular" style="width:' + repsCh + 'ch" data-edit-reps="' + key + '" value="' + escapeHtml(repsStr) + '" aria-label="Sarja ' + (sIdx + 1) + ' toistot">' +
-                '</label>' +
-                '<label class="set-mini-field">' +
-                  '<span>kg</span>' +
-                  '<input type="number" step="0.5" min="0" max="400" inputmode="decimal" class="set-mini-input is-weight tabular" data-edit-weight="' + key + '" value="' + escapeHtml(String(s.weight_kg || '')) + '" aria-label="Sarja ' + (sIdx + 1) + ' paino kg">' +
-                '</label>' +
-              '</div>' +
-            '</div>' +
-            '<div class="set-row-footer">' +
-              '<div class="set-actions">' +
-                '<span class="set-miss-group">' +
-                  '<button type="button" class="set-action-btn ' + (misses > 0 ? 'is-miss' : '') + '" data-miss-inc="' + key + '" title="Merkitse pummi tälle sarjalle">' +
-                    (misses > 0 ? 'Pummi ×' + misses : 'Pummi') +
-                  '</button>' +
-                  (misses > 0
-                    ? '<button type="button" class="set-action-btn" data-miss-dec="' + key + '" aria-label="Vähennä sarjan pummeja" title="Vähennä pummi">−</button>'
-                    : '') +
-                '</span>' +
-                '<button type="button" class="set-action-btn ' + (isSkipped ? 'is-active' : '') + '" data-skip-set="' + key + '">' +
-                  (isSkipped ? 'Palauta' : 'Ohita sarja') +
-                '</button>' +
-                (s.extra
-                  ? '<button type="button" class="set-action-btn is-danger" data-remove-set="' + key + '">Poista</button>'
-                  : '') +
-              '</div>' +
-            '</div>' +
-          '</div>';
-      });
-      html += '</div>';
-      html += '<button type="button" class="add-set-btn" data-add-set="' + exIdx + '">+ Lisää sarja</button>';
+            '</div>';
+        });
+        html += '</div>';
+        html += '<button type="button" class="add-set-btn" data-add-set="' + exIdx + '">+ Lisää sarja</button>';
+        html += '</div>';
+      }
+
       html += '</section>';
     });
 
-    // Treenin kirjauslomake (pummit lasketaan automaattisesti sarjoilta)
-    html += renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets, skippedSets, totalMisses, missDetails);
+    // Yksi selkeä lopetusnappi -> avaa kirjausmodaalin
+    html +=
+      '<div class="finish-workout-bar">' +
+        '<button type="button" id="open-log-modal-btn" class="btn btn-accent btn-block finish-workout-cta">' +
+          'Viimeistele ja tallenna treeni' + (totalSets > 0 ? ' (' + doneSets + '/' + totalSets + ' sarjaa)' : '') +
+        '</button>' +
+      '</div>';
+
+    // Kirjausmodaali (avautuu napista)
+    if (state.logModalOpen) {
+      html +=
+        '<div class="workout-modal-backdrop" id="workout-log-modal" role="dialog" aria-modal="true" aria-label="Kirjaa treeni valmiiksi">' +
+          '<div class="workout-modal-sheet">' +
+            '<div class="workout-modal-top">' +
+              '<h3>Kirjaa treeni valmiiksi</h3>' +
+              '<button type="button" class="workout-modal-close" id="close-log-modal-btn" aria-label="Sulje">✕</button>' +
+            '</div>' +
+            renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets, skippedSets, totalMisses, missDetails) +
+          '</div>' +
+        '</div>';
+    }
 
     // Koko harjoituksen ohittaminen
     html +=
@@ -2563,8 +2594,7 @@
     }
 
     return (
-      '<section class="card log-form-card" id="workout-log-section">' +
-        '<h3>Kirjaa treeni valmiiksi</h3>' +
+      '<div class="log-form-modal-body" id="workout-log-section">' +
         '<p class="muted small" style="margin-bottom:14px;">' +
           'Tallentaa toteutuneet sarjat (<strong>' + doneSets + '/' + totalSets + '</strong>' +
           (skippedSets ? ', ' + skippedSets + ' ohitettu' : '') +
@@ -2618,7 +2648,7 @@
             '<div class="misses-auto-summary tabular ' + (missCount > 0 ? 'has-misses' : '') + '">' +
               (missCount > 0
                 ? '<strong>Yhteensä ' + missCount + (missCount === 1 ? ' pummi' : ' pummia') + ':</strong> ' + escapeHtml(missList.join(' · '))
-                : '<strong>0 pummia</strong> — jos jossain sarjassa tulee pummi, paina kyseisen sarjan <em>Pummi</em>-nappia.') +
+                : '<strong>0 pummia</strong> — jos jossain sarjassa tulee pummi, avaa sarjan <em>⋮</em>-valikko ja valitse <em>Pummi (+1)</em>.') +
             '</div>' +
           '</div>' +
 
@@ -2636,7 +2666,7 @@
             'Tallenna treeniloki (' + escapeHtml(workoutData.title || activeWorkout.workout_id) + ')' +
           '</button>' +
         '</form>' +
-      '</section>'
+      '</div>'
     );
   }
 
@@ -2646,17 +2676,22 @@
       saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
     };
 
+    const autoCollapseIfComplete = (exIdx) => {
+      const list = draft[exIdx] || [];
+      if (!list.length) return;
+      const allHandled = list.every((s) => Boolean(s.done || s.skipped));
+      const collapseKey = activeWorkout.workout_id + ':' + exIdx;
+      if (allHandled) {
+        state.exerciseCollapsed[collapseKey] = true;
+      }
+    };
+
     document.querySelectorAll('[data-select-workout]').forEach((btn) => {
       btn.addEventListener('click', function () {
         state.selectedWorkoutId = btn.getAttribute('data-select-workout');
-        renderWorkoutsPanel();
-      });
-    });
-
-    document.querySelectorAll('[data-bar-weight]').forEach((btn) => {
-      btn.addEventListener('click', function () {
-        state.barWeight = Number(btn.getAttribute('data-bar-weight'));
-        localStorage.setItem(STORAGE_KEYS.BAR_WEIGHT, String(state.barWeight));
+        state.editingSetKey = null;
+        state.openSetMenuKey = null;
+        state.logModalOpen = false;
         renderWorkoutsPanel();
       });
     });
@@ -2666,6 +2701,18 @@
       btn.addEventListener('click', function () {
         draft._competing = btn.getAttribute('data-competition-toggle') === 'yes';
         saveDraft();
+        renderWorkoutsPanel();
+      });
+    });
+
+    // Liikekortin avaaminen/sulkeminen (accordion)
+    document.querySelectorAll('[data-toggle-exercise]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        const exIdx = Number(btn.getAttribute('data-toggle-exercise'));
+        const collapseKey = activeWorkout.workout_id + ':' + exIdx;
+        const currentlyExpanded = btn.getAttribute('aria-expanded') === 'true';
+        state.exerciseCollapsed[collapseKey] = currentlyExpanded;
+        state.openSetMenuKey = null;
         renderWorkoutsPanel();
       });
     });
@@ -2698,14 +2745,65 @@
       });
     });
 
-    // Sarjan kuittaus tehdyksi
+    // Sarjan kuittaus tehdyksi (sulkee liikekortin automaattisesti kun kaikki sarjat tehty)
     document.querySelectorAll('[data-toggle-set]').forEach((btn) => {
       btn.addEventListener('click', function () {
         const parts = btn.getAttribute('data-toggle-set').split(':');
-        const s = draft[Number(parts[0])][Number(parts[1])];
+        const exIdx = Number(parts[0]);
+        const s = draft[exIdx][Number(parts[1])];
         s.done = !s.done;
         if (s.done) s.skipped = false;
+        state.openSetMenuKey = null;
+        autoCollapseIfComplete(exIdx);
         saveDraft();
+        renderWorkoutsPanel();
+      });
+    });
+
+    // Sarjan ⋮-valikko (Pummi / Muokkaa / Ohita / Poista)
+    document.querySelectorAll('[data-toggle-set-menu]').forEach((btn) => {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        const key = btn.getAttribute('data-toggle-set-menu');
+        state.openSetMenuKey = state.openSetMenuKey === key ? null : key;
+        renderWorkoutsPanel();
+      });
+    });
+
+    if (state.openSetMenuKey) {
+      const closeMenuOnOutsideClick = (e) => {
+        if (!e.target.closest('.set-menu-wrap')) {
+          state.openSetMenuKey = null;
+          document.removeEventListener('click', closeMenuOnOutsideClick);
+          renderWorkoutsPanel();
+        }
+      };
+      setTimeout(() => document.addEventListener('click', closeMenuOnOutsideClick), 0);
+    }
+
+    // Inline-muokkaus napauttamalla toistoja tai kiloja
+    document.querySelectorAll('[data-start-edit-set]').forEach((btn) => {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        const key = btn.getAttribute('data-start-edit-set');
+        const focusField = btn.getAttribute('data-focus-field') || 'weight';
+        state.editingSetKey = key;
+        state.openSetMenuKey = null;
+        renderWorkoutsPanel();
+        const selector = focusField === 'reps'
+          ? '[data-edit-reps="' + key + '"]'
+          : '[data-edit-weight="' + key + '"]';
+        const targetInput = document.querySelector(selector);
+        if (targetInput) {
+          targetInput.focus();
+          if (targetInput.select) targetInput.select();
+        }
+      });
+    });
+
+    document.querySelectorAll('[data-finish-edit-set]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        state.editingSetKey = null;
         renderWorkoutsPanel();
       });
     });
@@ -2714,9 +2812,12 @@
     document.querySelectorAll('[data-skip-set]').forEach((btn) => {
       btn.addEventListener('click', function () {
         const parts = btn.getAttribute('data-skip-set').split(':');
-        const s = draft[Number(parts[0])][Number(parts[1])];
+        const exIdx = Number(parts[0]);
+        const s = draft[exIdx][Number(parts[1])];
         s.skipped = !s.skipped;
         if (s.skipped) s.done = false;
+        state.openSetMenuKey = null;
+        autoCollapseIfComplete(exIdx);
         saveDraft();
         renderWorkoutsPanel();
       });
@@ -2727,6 +2828,8 @@
       btn.addEventListener('click', function () {
         const parts = btn.getAttribute('data-remove-set').split(':');
         draft[Number(parts[0])].splice(Number(parts[1]), 1);
+        state.openSetMenuKey = null;
+        state.editingSetKey = null;
         saveDraft();
         renderWorkoutsPanel();
       });
@@ -2749,6 +2852,7 @@
           extra: true
         });
         draft[exIdx] = list;
+        state.exerciseCollapsed[activeWorkout.workout_id + ':' + exIdx] = false;
         saveDraft();
         renderWorkoutsPanel();
       });
@@ -2760,6 +2864,7 @@
         const parts = btn.getAttribute('data-miss-inc').split(':');
         const s = draft[Number(parts[0])][Number(parts[1])];
         s.misses = Math.min(10, (Number(s.misses) || 0) + 1);
+        state.openSetMenuKey = null;
         saveDraft();
         renderWorkoutsPanel();
       });
@@ -2770,24 +2875,32 @@
         const parts = btn.getAttribute('data-miss-dec').split(':');
         const s = draft[Number(parts[0])][Number(parts[1])];
         s.misses = Math.max(0, (Number(s.misses) || 0) - 1);
+        state.openSetMenuKey = null;
         saveDraft();
         renderWorkoutsPanel();
       });
     });
 
-    // Toistojen muokkaus suoraan sarjarivillä (ei pudota fokusta, dynaaminen leveys)
+    // Toistojen muokkaus suoraan sarjarivillä (dynaaminen leveys, Enter sulkee)
     document.querySelectorAll('[data-edit-reps]').forEach((input) => {
       input.addEventListener('input', function () {
         const parts = input.getAttribute('data-edit-reps').split(':');
         const s = draft[Number(parts[0])][Number(parts[1])];
         s.reps = input.value;
-        const ch = Math.min(14, Math.max(7, String(input.value || '').length + 2));
+        const ch = Math.min(13, Math.max(6, String(input.value || '').length + 2));
         input.style.width = ch + 'ch';
         saveDraft();
       });
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          state.editingSetKey = null;
+          renderWorkoutsPanel();
+        }
+      });
     });
 
-    // Painon muokkaus suoraan sarjarivillä
+    // Painon muokkaus suoraan sarjarivillä (Enter sulkee)
     document.querySelectorAll('[data-edit-weight]').forEach((input) => {
       input.addEventListener('input', function () {
         const key = input.getAttribute('data-edit-weight');
@@ -2796,7 +2909,42 @@
         s.weight_kg = input.value;
         saveDraft();
       });
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          state.editingSetKey = null;
+          renderWorkoutsPanel();
+        }
+      });
     });
+
+    // Treenin lopetusmodaali (avaus & sulku)
+    const openLogModalBtn = document.getElementById('open-log-modal-btn');
+    if (openLogModalBtn) {
+      openLogModalBtn.addEventListener('click', () => {
+        state.openSetMenuKey = null;
+        state.editingSetKey = null;
+        state.logModalOpen = true;
+        renderWorkoutsPanel();
+      });
+    }
+
+    const closeLogModalBtn = document.getElementById('close-log-modal-btn');
+    const logModalBackdrop = document.getElementById('workout-log-modal');
+    if (closeLogModalBtn) {
+      closeLogModalBtn.addEventListener('click', () => {
+        state.logModalOpen = false;
+        renderWorkoutsPanel();
+      });
+    }
+    if (logModalBackdrop) {
+      logModalBackdrop.addEventListener('click', (e) => {
+        if (e.target === logModalBackdrop) {
+          state.logModalOpen = false;
+          renderWorkoutsPanel();
+        }
+      });
+    }
 
     // Koko harjoituksen ohittaminen
     const skipReasonInput = document.getElementById('skip-workout-reason');
@@ -3096,6 +3244,9 @@
           // Nollataan treenin sarjakuittaukset ja luonnos
           delete state.setProgress[activeWorkout.workout_id];
           saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+          state.logModalOpen = false;
+          state.editingSetKey = null;
+          state.openSetMenuKey = null;
           state.logDraft = {
             suoritettu_pvm: todayIso(),
             vireystila_1_5: 4,
