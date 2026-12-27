@@ -2956,3 +2956,300 @@ code {
   padding-top: 2px;
 }
 
+/* Isompi ja selkeämpi SVG-väkänen korteissa ja AI-haitarissa */
+.ai-summary-chevron {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(122, 76, 3, 0.1);
+  color: #7A4C03;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.18s ease, background-color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.exercise-chevron {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--tak-navy);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.18s ease, background-color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.exercise-chevron.is-collapsed {
+  transform: rotate(-90deg);
+}
+
+.exercise-chevron.is-open {
+  transform: rotate(0deg);
+  background: var(--tak-blue-soft);
+  border-color: #C4D6EA;
+}
+
+.exercise-header-btn:hover .exercise-chevron {
+  background: var(--tak-blue-soft);
+}
+
+/* Yläpalkki liikkeille: määrä + Valmentajan & AI-huomioiden kytkin */
+.workout-view-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 4px 2px 10px;
+}
+
+.workout-view-count {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+}
+
+.notes-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px 5px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.notes-toggle-dot {
+  width: 24px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  position: relative;
+  transition: background-color 0.16s ease;
+  flex-shrink: 0;
+}
+
+.notes-toggle-dot::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  transition: transform 0.16s ease;
+}
+
+.notes-toggle-pill.is-on {
+  background: var(--tak-blue-soft);
+  border-color: #B8CFE7;
+  color: var(--tak-navy);
+}
+
+.notes-toggle-pill.is-on .notes-toggle-dot {
+  background: var(--tak-navy);
+}
+
+.notes-toggle-pill.is-on .notes-toggle-dot::after {
+  transform: translateX(10px);
+}
+
+/* Tyylitelty Kyykkyohjelma (10–30) -valitsin ja modaali */
+.squat-picker-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin: 4px 0 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-strong);
+}
+
+.squat-picker-box-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.squat-picker-box-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  margin-bottom: 2px;
+}
+
+.squat-done-hint {
+  color: var(--tak-green);
+}
+
+.squat-picker-box-current {
+  font-size: 0.9rem;
+  color: var(--tak-navy);
+  line-height: 1.3;
+}
+
+.squat-picker-open-btn {
+  flex-shrink: 0;
+}
+
+.squat-modal-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.squat-modal-status {
+  font-size: 0.85rem;
+  color: var(--ink-primary);
+  line-height: 1.35;
+}
+
+.squat-modal-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.squat-opt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.squat-opt-card {
+  border: 1.5px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.squat-opt-card.is-next {
+  border-color: var(--tak-green);
+  box-shadow: 0 2px 10px rgba(21, 128, 61, 0.12);
+}
+
+.squat-opt-card.is-selected {
+  border-color: var(--tak-navy);
+  background: #F4F8FC;
+}
+
+.squat-opt-card.is-done {
+  opacity: 0.78;
+  background: var(--bg-inset);
+}
+
+.squat-opt-main {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+}
+
+.squat-opt-num {
+  min-width: 38px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--tak-navy);
+  color: #FFFFFF;
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.squat-opt-num.is-done {
+  background: var(--tak-green);
+}
+
+.squat-opt-num.is-next {
+  background: var(--tak-crimson);
+}
+
+.squat-opt-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.squat-opt-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.96rem;
+  color: var(--tak-navy);
+  margin-bottom: 3px;
+}
+
+.squat-opt-sets {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.squat-opt-note {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
+.squat-opt-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 12px 8px;
+  border-top: 1px solid var(--border-subtle);
+  background: rgba(17, 34, 54, 0.02);
+}
+
+.squat-mark-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-body);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+
+.squat-mark-btn:hover {
+  color: var(--tak-navy);
+  background: var(--bg-subtle);
+}
+
+

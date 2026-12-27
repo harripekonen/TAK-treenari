@@ -21,7 +21,9 @@
     CUSTOM_API: 'tak_treenari_custom_api_v1',
     BAR_WEIGHT: 'tak_treenari_bar_weight_v1',
     SET_PROGRESS: 'tak_treenari_set_progress_v1',
-    DEMO_DB: 'tak_treenari_demo_db_v1'
+    DEMO_DB: 'tak_treenari_demo_db_v1',
+    SHOW_NOTES: 'tak_treenari_show_notes_v1',
+    SQUAT_DONE_UPTO: 'tak_treenari_squat_done_upto_v1'
   };
 
   const MAX_LABELS = {
@@ -81,6 +83,9 @@
     editingSetKey: null,
     openSetMenuKey: null,
     logModalOpen: false,
+    showExerciseNotes: localStorage.getItem(STORAGE_KEYS.SHOW_NOTES) !== '0',
+    squatPickerExIdx: null,
+    squatShowCompleted: false,
     logDraft: {
       suoritettu_pvm: todayIso(),
       vireystila_1_5: 4,
@@ -1344,6 +1349,159 @@
     return Boolean(ex && (ex.squat_program_picker || /erillisen ohjelman/i.test(String(ex.name || ''))));
   }
 
+  function getSquatDoneUpToMap() {
+    return loadJsonStorage(localStorage, STORAGE_KEYS.SQUAT_DONE_UPTO, {});
+  }
+
+  function saveSquatDoneUpTo(athleteId, upToNum) {
+    const key = String(athleteId || 'default');
+    const map = getSquatDoneUpToMap();
+    if (upToNum && Number(upToNum) >= 10) {
+      map[key] = Number(upToNum);
+    } else {
+      delete map[key];
+    }
+    saveJsonStorage(localStorage, STORAGE_KEYS.SQUAT_DONE_UPTO, map);
+  }
+
+  function getSquatProgramStatus(logs, athleteId) {
+    const loggedDates = {};
+    let highestLogged = 0;
+
+    (logs || []).forEach((l) => {
+      const tot = l.toteutunut || safeParseJson(l.toteutunut_json);
+      if (!tot || tot.skipped) return;
+      const exList = Array.isArray(tot.exercises) ? tot.exercises : [];
+      exList.forEach((ex) => {
+        const name = String(ex.name || '');
+        const m = name.match(/(?:kyykky|takakyykky|etukyykky|tk|ek)\s*#?\s*(1[0-9]|2[0-9]|30)\b/i);
+        if (m) {
+          const id = m[1];
+          const num = Number(id);
+          if (!loggedDates[id] && l.suoritettu_pvm) {
+            loggedDates[id] = l.suoritettu_pvm;
+          } else if (!loggedDates[id]) {
+            loggedDates[id] = 'tehty';
+          }
+          if (num > highestLogged) highestLogged = num;
+        }
+      });
+    });
+
+    const manualMap = getSquatDoneUpToMap();
+    const manualUpTo = Number(manualMap[String(athleteId || 'default')] || 0);
+    const effectiveUpTo = Math.max(manualUpTo, highestLogged);
+
+    let doneCount = 0;
+    let nextItem = null;
+    const items = SQUAT_PROGRAM_LIST.map((item) => {
+      const num = Number(item.id);
+      const loggedDate = loggedDates[item.id] || '';
+      const isDone = Boolean(loggedDate) || (effectiveUpTo > 0 && num <= effectiveUpTo);
+      if (isDone) doneCount++;
+      if (!isDone && !nextItem) nextItem = item;
+      return {
+        item: item,
+        isDone: isDone,
+        loggedDate: loggedDate,
+        isNext: false
+      };
+    });
+
+    if (nextItem) {
+      const found = items.find((x) => x.item.id === nextItem.id);
+      if (found) found.isNext = true;
+    }
+
+    return {
+      items: items,
+      doneCount: doneCount,
+      effectiveUpTo: effectiveUpTo,
+      manualUpTo: manualUpTo,
+      nextItem: nextItem
+    };
+  }
+
+  function renderSquatPickerModalHtml(exIdx, selectedSquatId, squatStatus, user) {
+    const showDone = Boolean(state.squatShowCompleted);
+    const doneCount = squatStatus.doneCount;
+    const visibleItems = showDone
+      ? squatStatus.items
+      : squatStatus.items.filter((x) => !x.isDone || x.item.id === selectedSquatId);
+
+    const listToRender = visibleItems.length ? visibleItems : squatStatus.items;
+
+    const cardsHtml = listToRender.map((entry) => {
+      const item = entry.item;
+      const isSelected = String(selectedSquatId || '') === item.id;
+      const baseMax = Number((user && user[item.ref_max]) || 0);
+      const setsSummary = item.sets.map((st) => {
+        const kg = baseMax > 0 ? Math.round((baseMax * st.pctNum) / 100) : 0;
+        return st.pct + '×' + st.reps + (kg > 0 ? ' (' + kg + ' kg)' : '');
+      }).join(' · ');
+
+      const cardCls =
+        'squat-opt-card' +
+        (isSelected ? ' is-selected' : '') +
+        (entry.isNext ? ' is-next' : '') +
+        (entry.isDone ? ' is-done' : '');
+
+      return (
+        '<div class="' + cardCls + '">' +
+          '<button type="button" class="squat-opt-main" data-select-squat-id="' + item.id + '" data-squat-ex-idx="' + exIdx + '">' +
+            '<span class="squat-opt-num ' + (entry.isDone ? 'is-done' : (entry.isNext ? 'is-next' : '')) + '">' +
+              (entry.isDone ? iconCheck() : '#' + item.id) +
+            '</span>' +
+            '<div class="squat-opt-info">' +
+              '<div class="squat-opt-title-row">' +
+                '<strong>' + (entry.isDone ? '#' + item.id + ' ' : '') + escapeHtml(item.lift) + '</strong>' +
+                (isSelected ? '<span class="badge badge-blue">Valittu</span>' : '') +
+                (entry.isNext && !isSelected ? '<span class="badge badge-green">Seuraava</span>' : '') +
+                (entry.isDone ? '<span class="badge badge-neutral">Tehty' + (entry.loggedDate && entry.loggedDate !== 'tehty' ? ' ' + escapeHtml(formatDateFi(entry.loggedDate)) : '') + '</span>' : '') +
+              '</div>' +
+              '<div class="squat-opt-sets tabular">' + escapeHtml(setsSummary) + '</div>' +
+              (item.note ? '<div class="squat-opt-note">' + escapeHtml(item.note) + '</div>' : '') +
+            '</div>' +
+          '</button>' +
+          '<div class="squat-opt-foot">' +
+            '<button type="button" class="squat-mark-btn" data-squat-mark-upto="' + item.id + '">' +
+              (Number(item.id) === squatStatus.effectiveUpTo ? 'Merkitty tehdyksi tähän asti ✓' : 'Merkitse tehdyksi #' + item.id + ' asti') +
+            '</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    return (
+      '<div class="workout-modal-backdrop" id="squat-picker-modal" role="dialog" aria-modal="true" aria-label="Valitse kyykkyohjelman harjoitus">' +
+        '<div class="workout-modal-sheet">' +
+          '<div class="workout-modal-top">' +
+            '<h3>Kyykkyohjelma (10–30)</h3>' +
+            '<button type="button" class="workout-modal-close" id="close-squat-picker-btn" aria-label="Sulje">✕</button>' +
+          '</div>' +
+          '<div class="squat-modal-bar">' +
+            '<div class="squat-modal-status">' +
+              (squatStatus.effectiveUpTo > 0
+                ? 'Tehty <strong>#' + squatStatus.effectiveUpTo + '</strong> asti' + (squatStatus.nextItem ? ' · Seuraava: <strong>#' + squatStatus.nextItem.id + ' ' + escapeHtml(squatStatus.nextItem.lift) + '</strong>' : ' · Ohjelma valmis!')
+                : 'Napauta harjoitusta valitaksesi sen, tai merkitse missä kohtaa olet menossa.') +
+            '</div>' +
+            '<div class="squat-modal-controls">' +
+              (doneCount > 0
+                ? '<button type="button" class="btn btn-secondary btn-sm" id="toggle-squat-completed-btn">' +
+                    (showDone ? 'Piilota tehdyt (' + doneCount + ')' : 'Näytä tehdyt (' + doneCount + ')') +
+                  '</button>'
+                : '') +
+              (squatStatus.manualUpTo > 0
+                ? '<button type="button" class="btn btn-ghost btn-sm" id="reset-squat-upto-btn">Nollaa merkintä</button>'
+                : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="squat-opt-list">' + cardsHtml + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   function evaluateReadinessAndCadence(logs, orderedWorkouts) {
     const dayMs = 86400000;
     const nowMs = Date.now();
@@ -1582,7 +1740,7 @@
         '<details class="ai-summary-card ai-summary-accordion">' +
           '<summary class="ai-summary-head">' +
             '<span class="ai-summary-head-left">' + iconSpark() + '<span>AI-yksilöinti tähän harjoitukseen</span></span>' +
-            '<span class="ai-summary-chevron" aria-hidden="true">▾</span>' +
+            '<span class="ai-summary-chevron" aria-hidden="true">' + iconChevron() + '</span>' +
           '</summary>' +
           '<p>' + escapeHtml(activeWorkout.ai_muutokset) + '</p>' +
         '</details>';
@@ -1591,7 +1749,23 @@
     // Päivän kunto -tarkistus & reaaliaikainen AI-kevennys
     html += renderReadinessAndCadenceHtml(state.logs || [], orderedWorkouts, activeWorkout);
 
-    // Suljettavat liikekortit (accordion) + tiiviit sarjarivit
+    const visibleExercisesCount = exercises.filter((ex) => isExVisible(ex)).length;
+    const hasAnyNotes = exercises.some((ex) => isExVisible(ex) && (ex.coach_note || ex.ai_note));
+    const squatStatus = getSquatProgramStatus(state.logs || [], state.user && state.user.athlete_id);
+
+    // Kompakti yläpalkki: liikkeiden määrä + Valmentajan & AI-huomioiden kytkin
+    html +=
+      '<div class="workout-view-toolbar">' +
+        '<span class="workout-view-count">Liikkeet (' + visibleExercisesCount + ')</span>' +
+        (hasAnyNotes
+          ? '<button type="button" id="toggle-exercise-notes-btn" class="notes-toggle-pill ' + (state.showExerciseNotes ? 'is-on' : '') + '" aria-pressed="' + (state.showExerciseNotes ? 'true' : 'false') + '">' +
+              '<span class="notes-toggle-dot" aria-hidden="true"></span>' +
+              '<span>Ohjeet &amp; AI-huomiot</span>' +
+            '</button>'
+          : '') +
+      '</div>';
+
+    // Suljettavat liikekortit (oletuksena suljettu) + tiiviit sarjarivit
     let displayOrder = 0;
     let totalMisses = 0;
     const missDetails = [];
@@ -1625,7 +1799,7 @@
       const collapseKey = activeWorkout.workout_id + ':' + exIdx;
       const isCollapsed = state.exerciseCollapsed[collapseKey] !== undefined
         ? Boolean(state.exerciseCollapsed[collapseKey])
-        : exComplete;
+        : true;
 
       html +=
         '<section class="exercise-card ' + (isCollapsed ? 'is-collapsed' : '') + (exComplete ? ' is-complete' : '') + '">' +
@@ -1643,7 +1817,7 @@
             '</div>' +
             '<div class="exercise-header-right tabular">' +
               '<span class="exercise-progress-pill ' + (exComplete ? 'is-complete' : '') + '">' + exDone + '/' + exTotal + '</span>' +
-              '<span class="exercise-chevron" aria-hidden="true">' + (isCollapsed ? '▸' : '▾') + '</span>' +
+              '<span class="exercise-chevron ' + (isCollapsed ? 'is-collapsed' : 'is-open') + '" aria-hidden="true">' + iconChevron() + '</span>' +
             '</div>' +
           '</button>';
 
@@ -1651,27 +1825,28 @@
         html += '<div class="exercise-body">';
 
         if (hasSquatPicker) {
-          const squatOpts = SQUAT_PROGRAM_LIST.map((item) => {
-            const setsTxt = item.sets.map((st) => st.pct + '×' + st.reps).join(', ');
-            const sel = selectedSquatId === item.id ? ' selected' : '';
-            return (
-              '<option value="' + item.id + '"' + sel + '>' +
-                item.id + '. ' + escapeHtml(item.lift) + ' — ' + escapeHtml(setsTxt) + (item.note ? ' (' + escapeHtml(item.note) + ')' : '') +
-              '</option>'
-            );
-          }).join('');
-
+          const nextSq = squatStatus.nextItem;
           html +=
-            '<div class="field" style="margin:6px 0 10px;padding:10px 12px;background:var(--bg-inset);border-radius:var(--radius-sm);">' +
-              '<label for="squat-picker-' + exIdx + '" style="font-weight:700;color:var(--tak-navy);">Valitse kyykkyohjelman harjoitus (10–30)</label>' +
-              '<select id="squat-picker-' + exIdx + '" data-squat-picker="' + exIdx + '">' +
-                '<option value="">Valitse vuorossa oleva etu- tai takakyykky…</option>' +
-                squatOpts +
-              '</select>' +
+            '<div class="squat-picker-box">' +
+              '<div class="squat-picker-box-info">' +
+                '<div class="squat-picker-box-label">Kyykkyohjelma (10–30)' +
+                  (squatStatus.effectiveUpTo > 0 ? ' · <span class="squat-done-hint">Tehty #' + squatStatus.effectiveUpTo + ' asti</span>' : '') +
+                '</div>' +
+                '<div class="squat-picker-box-current">' +
+                  (selectedSquat
+                    ? '<strong>#' + selectedSquat.id + ' ' + escapeHtml(selectedSquat.lift) + '</strong>' + (selectedSquat.note ? ' · ' + escapeHtml(selectedSquat.note) : '')
+                    : (nextSq
+                        ? 'Seuraava vuorossa: <strong>#' + nextSq.id + ' ' + escapeHtml(nextSq.lift) + '</strong>'
+                        : 'Valitse kyykkyharjoitus listalta')) +
+                '</div>' +
+              '</div>' +
+              '<button type="button" class="btn btn-primary btn-sm squat-picker-open-btn" data-open-squat-picker="' + exIdx + '">' +
+                (selectedSquat ? 'Vaihda' : 'Valitse kyykky') +
+              '</button>' +
             '</div>';
         }
 
-        if (ex.coach_note || ex.ai_note) {
+        if (state.showExerciseNotes && (ex.coach_note || ex.ai_note)) {
           html += '<div class="note-stack">';
           if (ex.coach_note) {
             html +=
@@ -1784,6 +1959,13 @@
             renderLogFormHtml(activeWorkout, workoutData, doneSets, totalSets, skippedSets, totalMisses, missDetails) +
           '</div>' +
         '</div>';
+    }
+
+    // Kyykkyohjelman (10–30) tyylitelty mobiilivalitsin
+    if (state.squatPickerExIdx !== null && state.squatPickerExIdx !== undefined) {
+      const sqExIdx = Number(state.squatPickerExIdx);
+      const curSqId = draft._squatSelection && draft._squatSelection[sqExIdx] ? draft._squatSelection[sqExIdx] : '';
+      html += renderSquatPickerModalHtml(sqExIdx, curSqId, squatStatus, state.user);
     }
 
     // Koko harjoituksen ohittaminen
@@ -2692,9 +2874,22 @@
         state.editingSetKey = null;
         state.openSetMenuKey = null;
         state.logModalOpen = false;
+        state.squatPickerExIdx = null;
         renderWorkoutsPanel();
       });
     });
+
+    // Valmentajan & AI-huomioiden näkyvyyskytkin korteilla
+    const notesToggleBtn = document.getElementById('toggle-exercise-notes-btn');
+    if (notesToggleBtn) {
+      notesToggleBtn.addEventListener('click', function () {
+        state.showExerciseNotes = !state.showExerciseNotes;
+        try {
+          localStorage.setItem(STORAGE_KEYS.SHOW_NOTES, state.showExerciseNotes ? '1' : '0');
+        } catch (_) {}
+        renderWorkoutsPanel();
+      });
+    }
 
     // Kisaan / En kisaa -valitsin (esim. Harjoitus 11.1.)
     document.querySelectorAll('[data-competition-toggle]').forEach((btn) => {
@@ -2717,11 +2912,63 @@
       });
     });
 
-    // Erillisen kyykkyohjelman (10–30) valitsin
-    document.querySelectorAll('[data-squat-picker]').forEach((sel) => {
-      sel.addEventListener('change', function () {
-        const exIdx = Number(sel.getAttribute('data-squat-picker'));
-        const item = getSquatProgramItem(sel.value);
+    // Erillisen kyykkyohjelman (10–30) tyylitelty valitsin (modaali)
+    document.querySelectorAll('[data-open-squat-picker]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        state.squatPickerExIdx = Number(btn.getAttribute('data-open-squat-picker'));
+        state.openSetMenuKey = null;
+        renderWorkoutsPanel();
+      });
+    });
+
+    const closeSquatBtn = document.getElementById('close-squat-picker-btn');
+    if (closeSquatBtn) {
+      closeSquatBtn.addEventListener('click', function () {
+        state.squatPickerExIdx = null;
+        renderWorkoutsPanel();
+      });
+    }
+
+    const squatBackdrop = document.getElementById('squat-picker-modal');
+    if (squatBackdrop) {
+      squatBackdrop.addEventListener('click', function (e) {
+        if (e.target === squatBackdrop) {
+          state.squatPickerExIdx = null;
+          renderWorkoutsPanel();
+        }
+      });
+    }
+
+    const toggleSquatDoneBtn = document.getElementById('toggle-squat-completed-btn');
+    if (toggleSquatDoneBtn) {
+      toggleSquatDoneBtn.addEventListener('click', function () {
+        state.squatShowCompleted = !state.squatShowCompleted;
+        renderWorkoutsPanel();
+      });
+    }
+
+    const resetSquatUpToBtn = document.getElementById('reset-squat-upto-btn');
+    if (resetSquatUpToBtn) {
+      resetSquatUpToBtn.addEventListener('click', function () {
+        saveSquatDoneUpTo(state.user && state.user.athlete_id, 0);
+        renderWorkoutsPanel();
+        showToast('Kyykkyohjelman manuaalinen merkintä nollattu.', 'info');
+      });
+    }
+
+    document.querySelectorAll('[data-squat-mark-upto]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        const upTo = Number(btn.getAttribute('data-squat-mark-upto'));
+        saveSquatDoneUpTo(state.user && state.user.athlete_id, upTo);
+        renderWorkoutsPanel();
+        showToast('Kyykyt #10–#' + upTo + ' merkitty tehdyiksi!', 'success');
+      });
+    });
+
+    document.querySelectorAll('[data-select-squat-id]').forEach((btn) => {
+      btn.addEventListener('click', function () {
+        const exIdx = Number(btn.getAttribute('data-squat-ex-idx'));
+        const item = getSquatProgramItem(btn.getAttribute('data-select-squat-id'));
         if (!item) return;
         const baseMax = Number((state.user && state.user[item.ref_max]) || 0);
         draft[exIdx] = item.sets.map((st) => {
@@ -2739,6 +2986,8 @@
         });
         if (!draft._squatSelection) draft._squatSelection = {};
         draft._squatSelection[exIdx] = item.id;
+        state.squatPickerExIdx = null;
+        state.exerciseCollapsed[activeWorkout.workout_id + ':' + exIdx] = false;
         saveDraft();
         renderWorkoutsPanel();
         showToast('Valittu kyykky #' + item.id + ' (' + item.lift + ') — kilot laskettu 1RM:stä!', 'success');
@@ -6762,6 +7011,9 @@
   }
   function iconSpark() {
     return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>';
+  }
+  function iconChevron() {
+    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
   }
 
   document.addEventListener('DOMContentLoaded', init);
