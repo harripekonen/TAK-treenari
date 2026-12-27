@@ -1133,44 +1133,19 @@ function handleAddPrRecord_(user, payload) {
 
     let updatedUser = sanitizeAthlete_(user);
     let recalcCount = 0;
-    if (toistot === '1RM' && CONFIG.MAX_FIELDS.indexOf(liike) !== -1) {
-      const sheet = getSheetOrThrow_(CONFIG.SHEETS.ATHLETES);
-      const data = sheet.getDataRange().getValues();
-      const headers = data[0].map(function (h) { return String(h || '').trim(); });
-      const idColIdx = headers.indexOf('athlete_id');
-      const liftColIdx = headers.indexOf(liike);
-
-      if (idColIdx !== -1 && liftColIdx !== -1) {
-        let maxUpdated = false;
-        for (let r = 1; r < data.length; r++) {
-          if (String(data[r][idColIdx] || '').trim().toLowerCase() === myId.toLowerCase()) {
-            const currentVal = Number(data[r][liftColIdx]) || 0;
-            if (payload.sync_max !== false && tulosKg > currentVal) {
-              sheet.getRange(r + 1, liftColIdx + 1).setValue(tulosKg);
-              maxUpdated = true;
-            }
-            break;
-          }
-        }
-        if (maxUpdated) {
-          const changedMap = {};
-          changedMap[liike] = tulosKg;
-          recalcCount = recalculateUpcomingWorkoutsForAthlete_(myId, changedMap);
-        }
-        const refreshedRow = readSheetAsObjects_(CONFIG.SHEETS.ATHLETES).filter(function (a) {
-          return String(a.athlete_id || '').trim().toLowerCase() === myId.toLowerCase();
-        })[0];
-        if (refreshedRow) {
-          updatedUser = sanitizeAthlete_(refreshedRow);
-        }
-      }
+    let prHistory = null;
+    if (toistot === '1RM' && payload.sync_max !== false && CONFIG.MAX_FIELDS.indexOf(liike) !== -1) {
+      const synced = syncAthleteMaxesFromPrHistory_(myId, [liike]);
+      if (synced.user) updatedUser = synced.user;
+      prHistory = synced.pr_history;
+      recalcCount = synced.recalculated_workouts;
     }
 
     return {
       ok: true,
       record: record,
       user: updatedUser,
-      pr_history: getAthletePrHistory_(myId),
+      pr_history: prHistory || getAthletePrHistory_(myId),
       workouts: getAthletePublishedWorkouts_(myId),
       recalculated_workouts: recalcCount
     };
@@ -1181,8 +1156,9 @@ function handleAddPrRecord_(user, payload) {
 
 /**
  * Synkronoi urheilijan Urheilijat-rivin 1RM-maksimit vastaamaan Ennatyshistoria-välilehden
- * korkeinta 1RM-tulosta muuttuneiden liikkeiden osalta, ja laskee tulevien harjoitusten
- * sarjakilot uudelleen jos jokin 1RM-maksimi muuttui.
+ * VIIMEISINTÄ 1RM-tulosta päivämäärän (pvm) mukaan (ei vanhaa kaikkien aikojen ennätystä).
+ * Saman päivän merkinnöistä valitaan suurempi tulos. Jos jokin 1RM-maksimi muuttui,
+ * laskee tulevien harjoitusten sarjakilot automaattisesti uudelleen.
  */
 function syncAthleteMaxesFromPrHistory_(athleteId, affectedLifts) {
   const aid = String(athleteId || '').trim();
@@ -1215,21 +1191,27 @@ function syncAthleteMaxesFromPrHistory_(athleteId, affectedLifts) {
         const colIdx = headers.indexOf(lift);
         if (colIdx === -1) return;
 
-        let best1rm = 0;
+        let latestDate = '';
+        let latest1rm = 0;
         history.forEach(function (rec) {
           if (
             String(rec.liike || '').trim() === lift &&
             String(rec.toistot || '').trim().toUpperCase() === '1RM'
           ) {
             const val = Number(rec.tulos_kg) || 0;
-            if (val > best1rm) best1rm = val;
+            const recDate = String(rec.pvm || '').trim().slice(0, 10);
+            if (val <= 0) return;
+            if (!latestDate || recDate > latestDate || (recDate === latestDate && val > latest1rm)) {
+              latestDate = recDate;
+              latest1rm = val;
+            }
           }
         });
 
         const currentVal = Number(data[rowIndex][colIdx]) || 0;
-        if (best1rm > 0 && best1rm !== currentVal) {
-          sheet.getRange(rowIndex + 1, colIdx + 1).setValue(best1rm);
-          changedMap[lift] = best1rm;
+        if (latest1rm > 0 && latest1rm !== currentVal) {
+          sheet.getRange(rowIndex + 1, colIdx + 1).setValue(latest1rm);
+          changedMap[lift] = latest1rm;
         }
       });
     }

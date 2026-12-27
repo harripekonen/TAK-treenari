@@ -668,15 +668,31 @@
         huomio: huomio
       };
       db.pr_history.unshift(rec);
-      let recalcCount = 0;
-      if (toistot === '1RM' && Object.prototype.hasOwnProperty.call(MAX_LABELS, liike)) {
-        if (tulosKg > (Number(user[liike]) || 0)) {
-          user[liike] = tulosKg;
-          const changedMap = {};
-          changedMap[liike] = tulosKg;
-          recalcCount = recalculateDemoWorkouts(user.athlete_id, changedMap);
-        }
-      }
+      const syncDemoLatest1rm = (lifts) => {
+        const changedMap = {};
+        (lifts || []).forEach((lift) => {
+          if (!Object.prototype.hasOwnProperty.call(MAX_LABELS, lift)) return;
+          let latestDate = '';
+          let latest1rm = 0;
+          db.pr_history.forEach((r) => {
+            if (r.athlete_id === user.athlete_id && r.liike === lift && String(r.toistot || '').toUpperCase() === '1RM') {
+              const val = Number(r.tulos_kg) || 0;
+              const d = String(r.pvm || '').trim().slice(0, 10);
+              if (val > 0 && (!latestDate || d > latestDate || (d === latestDate && val > latest1rm))) {
+                latestDate = d;
+                latest1rm = val;
+              }
+            }
+          });
+          if (latest1rm > 0 && latest1rm !== (Number(user[lift]) || 0)) {
+            user[lift] = latest1rm;
+            changedMap[lift] = latest1rm;
+          }
+        });
+        return recalculateDemoWorkouts(user.athlete_id, changedMap);
+      };
+
+      const recalcCount = toistot === '1RM' ? syncDemoLatest1rm([liike]) : 0;
       saveDemoDb(db);
       const prHistory = db.pr_history
         .filter((r) => r.athlete_id === user.athlete_id)
@@ -727,15 +743,21 @@
       const changedMap = {};
       affected.forEach((lift) => {
         if (!Object.prototype.hasOwnProperty.call(MAX_LABELS, lift)) return;
-        let best = 0;
+        let latestDate = '';
+        let latest1rm = 0;
         db.pr_history.forEach((r) => {
           if (r.athlete_id === user.athlete_id && r.liike === lift && String(r.toistot || '').toUpperCase() === '1RM') {
-            if (Number(r.tulos_kg) > best) best = Number(r.tulos_kg);
+            const val = Number(r.tulos_kg) || 0;
+            const d = String(r.pvm || '').trim().slice(0, 10);
+            if (val > 0 && (!latestDate || d > latestDate || (d === latestDate && val > latest1rm))) {
+              latestDate = d;
+              latest1rm = val;
+            }
           }
         });
-        if (best > 0 && best !== (Number(user[lift]) || 0)) {
-          user[lift] = best;
-          changedMap[lift] = best;
+        if (latest1rm > 0 && latest1rm !== (Number(user[lift]) || 0)) {
+          user[lift] = latest1rm;
+          changedMap[lift] = latest1rm;
         }
       });
       const recalcCount = recalculateDemoWorkouts(user.athlete_id, changedMap);
