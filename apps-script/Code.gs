@@ -2128,10 +2128,264 @@ function handleCompleteOnboarding_(user, payload) {
     });
 
     const refreshedRow = findAthleteRowById_(myId);
-    return handleGetAthleteDashboard_(refreshedRow || user);
+    const activeAthlete = refreshedRow || user;
+
+    // 5. Luodaan heti urheilijan yksilöidyt tulevat harjoitukset (1RM-laskenta + 1 nopea Gemini API -kutsu)
+    let genResult = { created: 0, ai_used: false, model: '' };
+    try {
+      genResult = generateInitialWorkoutsForAthlete_(activeAthlete);
+    } catch (genErr) {
+      // Älä estä alkukyselyn valmistumista vaikka AI-generointi epäonnistuisi
+      genResult = { created: 0, ai_used: false, error: formatError_(genErr) };
+    }
+
+    const dash = handleGetAthleteDashboard_(activeAthlete);
+    dash.generated_workouts = genResult.created || 0;
+    dash.generated_with_ai = Boolean(genResult.ai_used);
+    return dash;
   } finally {
     lock.releaseLock();
   }
+}
+
+/**
+ * Luo uudelle urheilijalle heti yksilöidyt tulevat harjoitukset (Julkaistu)
+ * ryhmän Runko_Ohjelmat-listan ja olemassa olevien harjoituspohjien pohjalta.
+ * Laskee kilot tarkasti 1RM × % -kaavalla ja pyytää yhdellä nopealla Gemini API -kutsulla
+ * urheilijakohtaiset ai_muutokset, liikekohtaiset ai_note-ohjeet sekä mahdolliset
+ * kevennykset (pct_delta / drop_last_set).
+ */
+function generateInitialWorkoutsForAthlete_(athlete) {
+  const myId = String(athlete.athlete_id || '').trim();
+  const myGroup = String(athlete.ryhma || CONFIG.GMAIL.DEFAULT_GROUP).trim().toLowerCase();
+
+  // Jos urheilijalla on jo julkaistuja tai luonnosharjoituksia, ei luoda duplikaatteja
+  const allWorkouts = readSheetAsObjects_(CONFIG.SHEETS.WORKOUTS);
+  const existingForAthlete = allWorkouts.filter(function (w) {
+    const st = String(w.tila || '').trim().toLowerCase();
+    return (
+      String(w.athlete_id || '').trim().toLowerCase() === myId.toLowerCase() &&
+      (st === 'julkaistu' || st === 'luonnos')
+    );
+  });
+  if (existingForAthlete.length > 0) {
+    return { created: 0, ai_used: false };
+  }
+
+  // Haetaan ryhmän aktiiviset runko-ohjelmat
+  const groupPrograms = readOptionalSheetAsObjects_(CONFIG.SHEETS.PROGRAMS)
+    .filter(function (p) {
+      const grp = String(p.ryhma || '').trim().toLowerCase();
+      const status = String(p.kasitelty || '').trim().toLowerCase();
+      return grp === myGroup && status !== 'ohitettu';
+    });
+  if (!groupPrograms.length) {
+    return { created: 0, ai_used: false };
+  }
+
+  // Määritetään aloituskohta nykyinen_harjoitus- tai aloitusharjoitus-kentän perusteella
+  const curText = String(athlete.nykyinen_harjoitus || '').trim();
+  const startText = String(athlete.aloitusharjoitus || '').trim();
+  let startIdx = 0;
+
+  function findProgramIndexByText_(needle) {
+    const clean = String(needle || '')
+      .replace(/^viimeksi\s+tehty\s*:\s*/i, '')
+      .trim()
+      .toLowerCase();
+    if (!clean) return -1;
+    for (let i = 0; i < groupPrograms.length; i++) {
+      const pid = String(groupPrograms[i].program_id || '').trim().toLowerCase();
+      const pname = String(groupPrograms[i].harjoitus_nimi || '').trim().toLowerCase();
+      if (pid === clean || pname === clean || pname.indexOf(clean) !== -1 || clean.indexOf(pname) !== -1) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  if (/^viimeksi\s+tehty\s*:/i.test(curText)) {
+    const idx = findProgramIndexByText_(curText);
+    if (idx !== -1) {
+      startIdx = idx + 1;
+    }
+  } else if (startText) {
+    const idx = findProgramIndexByText_(startText);
+    if (idx !== -1) {
+      startIdx = idx;
+    }
+  } else if (groupPrograms.length > 8) {
+    startIdx = groupPrograms.length - 8;
+  }
+
+  const upcomingPrograms = groupPrograms.slice(startIdx, startIdx + 8);
+  if (!upcomingPrograms.length) {
+    return { created: 0, ai_used: false };
+  }
+
+  // Etsitään valmiit rakenteelliset pohjat (treeni_json) Yksiloidyt_Treenit-välilehdeltä
+  const templateByProgramId = {};
+  allWorkouts.forEach(function (w) {
+    const pid = String(w.program_id || '').trim();
+    if (!pid || templateByProgramId[pid]) return;
+    const rawJson = String(w.treeni_json || '').trim();
+    if (!rawJson) return;
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (parsed && Array.isArray(parsed.exercises) && parsed.exercises.length > 0) {
+        templateByProgramId[pid] = parsed;
+      }
+    } catch (e) {
+      // ohitetaan rikkinäinen JSON
+    }
+  });
+
+  const prepared = [];
+  upcomingPrograms.forEach(function (prog) {
+    const pid = String(prog.program_id || '').trim();
+    const tpl = templateByProgramId[pid];
+    if (!tpl) return; // vain valmiiksi rakenteistetut pohjat nopeaan luontiin
+    const cloned = JSON.parse(JSON.stringify(tpl));
+    if (!cloned.title) cloned.title = String(prog.harjoitus_nimi || pid).trim();
+    // Puhdistetaan mallirivin mahdolliset toisen urheilijan yksilölliset AI-huomiot
+    (cloned.exercises || []).forEach(function (ex) {
+      ex.ai_note = '';
+    });
+    recalculateWorkoutJsonWeights_(cloned, athlete);
+    prepared.push({
+      program_id: pid,
+      title: cloned.title,
+      treeni: cloned,
+      ai_muutokset: 'Laskettu automaattisesti 1RM-maksimeistasi alkukyselyn pohjalta.'
+    });
+  });
+
+  if (!prepared.length) {
+    return { created: 0, ai_used: false };
+  }
+
+  // Yksi nopea Gemini API -kutsu kaikille tuleville treeneille (kompakti JSON-diff)
+  let aiUsed = false;
+  let modelUsed = '';
+  try {
+    const maxes = {};
+    CONFIG.MAX_FIELDS.forEach(function (f) {
+      if (athlete[f] !== '' && athlete[f] !== undefined && athlete[f] !== null) {
+        maxes[f] = Number(athlete[f]);
+      }
+    });
+    const anonProfile = {
+      ikaluokka: athlete.ikaluokka || '',
+      syntymavuosi: athlete.syntymavuosi || '',
+      paino_kg: athlete.paino_kg || '',
+      vahvuudet: athlete.vahvuudet || '',
+      heikkoudet: athlete.heikkoudet || '',
+      vammat_rajoitteet: athlete.vammat_rajoitteet || '',
+      palautumisprofiili: athlete.palautumisprofiili || '',
+      maksimit_1rm: maxes
+    };
+
+    const compactWorkouts = prepared.map(function (item) {
+      return {
+        program_id: item.program_id,
+        title: item.title,
+        exercises: (item.treeni.exercises || []).map(function (ex, idx) {
+          return {
+            order: ex.order || (idx + 1),
+            name: ex.name,
+            sets_count: Array.isArray(ex.sets) ? ex.sets.length : 0,
+            pcts: (ex.sets || []).map(function (s) { return s.pct || ''; }).filter(Boolean).join(', ')
+          };
+        })
+      };
+    });
+
+    const prompt =
+      'Olet Turun Atleettiklubin (TAK) painonnostovalmentaja. ' +
+      'Uusi urheilija on juuri täyttänyt alkukyselyn. Yksilöi hänelle tulevat harjoitukset profiilin perusteella.\n\n' +
+      'URHEILIJAN PROFIILI:\n' + JSON.stringify(anonProfile) +
+      '\n\nTULEVAT HARJOITUKSET:\n' + JSON.stringify(compactWorkouts) +
+      '\n\nOHJEET:\n' +
+      '1. Kirjoita jokaiseen harjoitukseen tiivis suomenkielinen `ai_muutokset` (1–2 virkettä) siitä, mitä urheilijan kannattaa huomioida oman profiilinsa (vahvuudet, heikkoudet, vammat, ikä/palautuminen) perusteella.\n' +
+      '2. Voit lisätä 1–3 keskeisimmälle liikkeelle per harjoitus lyhyen suomenkielisen `ai_note`-vinkin. Jos urheilijalla on vammoja/rajoitteita tai hidas palautuminen, voit tarvittaessa antaa `pct_delta` (esim. -5) tai `drop_last_set: true`.\n' +
+      '3. Palauta VAIN kelvollinen JSON muodossa:\n' +
+      '{ "workouts": [ { "program_id": "PRG-027", "ai_muutokset": "...", "exercise_notes": [ { "order": 1, "ai_note": "...", "pct_delta": 0, "drop_last_set": false } ] } ] }';
+
+    const aiRes = callGeminiJson_(prompt);
+    const list = aiRes && aiRes.data && Array.isArray(aiRes.data.workouts) ? aiRes.data.workouts : [];
+    const byPid = {};
+    list.forEach(function (w) {
+      if (w && w.program_id) byPid[String(w.program_id).trim()] = w;
+    });
+
+    prepared.forEach(function (item) {
+      const aiItem = byPid[item.program_id];
+      if (!aiItem) return;
+      if (aiItem.ai_muutokset) {
+        item.ai_muutokset = sanitizeSheetText_(aiItem.ai_muutokset, 800);
+      }
+      const notes = Array.isArray(aiItem.exercise_notes) ? aiItem.exercise_notes : [];
+      notes.forEach(function (n) {
+        const ord = Number(n.order);
+        const ex = (item.treeni.exercises || []).filter(function (e, idx) {
+          return (Number(e.order) || (idx + 1)) === ord;
+        })[0];
+        if (!ex) return;
+        if (n.ai_note) {
+          ex.ai_note = sanitizeSheetText_(n.ai_note, 300);
+        }
+        const delta = Number(n.pct_delta) || 0;
+        if (delta !== 0 && delta >= -12 && delta <= 5 && Array.isArray(ex.sets)) {
+          ex.sets.forEach(function (s) {
+            const m = String(s.pct || '').match(/(\d+(?:[.,]\d+)?)/);
+            if (!m) return;
+            const basePct = parseFloat(m[1].replace(',', '.'));
+            const nextPct = Math.max(30, Math.min(105, Math.round(basePct + delta)));
+            s.pct = nextPct + '%';
+          });
+        }
+        if (n.drop_last_set === true && Array.isArray(ex.sets) && ex.sets.length > 2) {
+          ex.sets.pop();
+        }
+      });
+      // Lasketaan kilot vielä kerran tarkasti 1RM × pct perusteella
+      recalculateWorkoutJsonWeights_(item.treeni, athlete);
+    });
+
+    aiUsed = true;
+    modelUsed = aiRes.model || '';
+  } catch (e) {
+    // Fallback: tallennetaan 1RM-lasketut harjoitukset ilman AI-muutoksia
+    aiUsed = false;
+  }
+
+  // Tallennetaan uudet harjoitukset Yksiloidyt_Treenit-välilehdelle tilassa Julkaistu
+  const wSheet = getSheetOrThrow_(CONFIG.SHEETS.WORKOUTS);
+  const wHeaders = getHeaders_(wSheet);
+  const aidTag = myId.toUpperCase().replace(/[^A-Z0-9_]/g, '');
+
+  const rowsToAppend = prepared.map(function (item) {
+    const pidClean = item.program_id.replace(/^PRG-/i, '').replace(/[^A-Z0-9_-]/gi, '');
+    const wId = 'WKT-' + pidClean + '-' + aidTag;
+    const rowObj = {
+      workout_id: wId,
+      program_id: item.program_id,
+      athlete_id: myId,
+      suunniteltu_pvm: '',
+      tila: CONFIG.PUBLISHED_STATUS,
+      ai_muutokset: item.ai_muutokset,
+      treeni_json: JSON.stringify(item.treeni)
+    };
+    return wHeaders.map(function (h) {
+      return rowObj[h] !== undefined ? rowObj[h] : '';
+    });
+  });
+
+  if (rowsToAppend.length > 0) {
+    wSheet.getRange(wSheet.getLastRow() + 1, 1, rowsToAppend.length, wHeaders.length).setValues(rowsToAppend);
+  }
+
+  return { created: rowsToAppend.length, ai_used: aiUsed, model: modelUsed };
 }
 
 function handleGetProgramsAndDrafts_(user) {

@@ -6269,7 +6269,7 @@
           : ('Viimeksi tehty: ' + (draft.custom_program || draft.selected_program));
 
         finishBtn.disabled = true;
-        finishBtn.textContent = 'Tallennetaan…';
+        finishBtn.textContent = 'Tallennetaan ja luodaan treenejä AI:lla…';
 
         try {
           const res = await apiCall('completeOnboarding', {
@@ -6297,7 +6297,16 @@
           state.selectedWorkoutId = state.workouts.length ? state.workouts[0].workout_id : null;
 
           renderApp();
-          showToast('Alkukysely tallennettu! Tervetuloa treenaamaan.', 'success');
+          const genCount = Number(res.generated_workouts) || 0;
+          if (genCount > 0) {
+            showToast(
+              'Alkukysely tallennettu ja ' + genCount + ' yksilöityä harjoitusta luotu heti valmiiksi' +
+                (res.generated_with_ai ? ' (AI)!' : '!'),
+              'success'
+            );
+          } else {
+            showToast('Alkukysely tallennettu! Tervetuloa treenaamaan.', 'success');
+          }
         } catch (err) {
           showToast(err.message || 'Tallennus epäonnistui.', 'error');
         } finally {
