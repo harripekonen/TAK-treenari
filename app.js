@@ -1987,7 +1987,28 @@
         '</form>' +
       '</details>';
 
+    const prevTabsEl = container.querySelector('.workout-tabs');
+    const prevTabsScrollLeft = prevTabsEl ? prevTabsEl.scrollLeft : null;
+
     container.innerHTML = html;
+
+    const newTabsEl = container.querySelector('.workout-tabs');
+    if (newTabsEl) {
+      if (prevTabsScrollLeft !== null) {
+        newTabsEl.scrollLeft = prevTabsScrollLeft;
+      }
+      const activePill = newTabsEl.querySelector('.workout-tab-pill.is-active');
+      if (activePill) {
+        const pillLeft = activePill.offsetLeft;
+        const pillRight = pillLeft + activePill.offsetWidth;
+        const viewLeft = newTabsEl.scrollLeft;
+        const viewRight = viewLeft + newTabsEl.clientWidth;
+        if (pillLeft < viewLeft + 12 || pillRight > viewRight - 12) {
+          newTabsEl.scrollLeft = Math.max(0, pillLeft - Math.round((newTabsEl.clientWidth - activePill.offsetWidth) / 2));
+        }
+      }
+    }
+
     bindOmaBuilderEvents(orderedWorkouts);
     bindWorkoutEvents(activeWorkout, workoutData, draft);
   }
@@ -5074,6 +5095,13 @@
 
             '<details class="athlete-details-drawer">' +
               '<summary>Suunnitellut treenit (' + athWorkouts.length + ')</summary>' +
+              (athWorkouts.length > 0
+                ? '<div style="margin:8px 0 6px;display:flex;justify-content:flex-end;">' +
+                    '<button type="button" class="btn btn-secondary btn-sm" data-enrich-ai-workouts="' + safeId + '" data-enrich-name="' + escapeHtml(ath.nimi) + '">' +
+                      iconSpark() + '<span>Päivitä AI-huomiot</span>' +
+                    '</button>' +
+                  '</div>'
+                : '') +
               workoutsListHtml +
             '</details>' +
           '</article>';
@@ -5219,15 +5247,48 @@
           renderCoachAthletesPanel();
           const created = Number(res.created) || 0;
           if (created > 0) {
-            showToast(
-              'Luotiin ' + created + ' yksilöityä harjoitusta urheilijalle ' + targetName + (res.ai_used ? ' (AI)!' : '!'),
-              'success'
-            );
+            if (res.ai_used) {
+              showToast('Luotiin ' + created + ' yksilöityä harjoitusta urheilijalle ' + targetName + ' (AI)!', 'success');
+            } else if (res.ai_error) {
+              showToast('Luotiin ' + created + ' harjoitusta 1RM-kaavalla, mutta AI-kutsu epäonnistui: ' + res.ai_error, 'error');
+            } else {
+              showToast('Luotiin ' + created + ' harjoitusta 1RM-kaavalla urheilijalle ' + targetName + '.', 'success');
+            }
           } else {
             showToast(res.reason || 'Uusia harjoituksia ei luotu urheilijalle ' + targetName + '.', 'info');
           }
         } catch (err) {
           showToast(err.message || 'Harjoitusten luonti epäonnistui.', 'error');
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+        }
+      });
+    });
+
+    // Olemassa olevien harjoitusten rikastaminen Gemini AI -huomioilla
+    container.querySelectorAll('[data-enrich-ai-workouts]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const targetId = btn.getAttribute('data-enrich-ai-workouts');
+        const targetName = btn.getAttribute('data-enrich-name') || targetId;
+        const origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.textContent = 'Päivitetään AI-huomioita…';
+
+        try {
+          const res = await apiCall('generateWorkoutsForAthlete', {
+            target_athlete_id: targetId,
+            mode: 'enrich_ai'
+          });
+          state.coachData = await apiCall('getCoachDashboard');
+          renderCoachAthletesPanel();
+          const updated = Number(res.updated) || 0;
+          if (updated > 0) {
+            showToast('AI-huomiot päivitetty ' + updated + ' harjoitukseen urheilijalle ' + targetName + '!', 'success');
+          } else {
+            showToast(res.reason || 'AI-huomioita ei päivitetty.', 'info');
+          }
+        } catch (err) {
+          showToast(err.message || 'AI-huomioiden päivitys epäonnistui.', 'error');
           btn.disabled = false;
           btn.innerHTML = origHtml;
         }
