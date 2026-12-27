@@ -1790,6 +1790,136 @@ code {
   margin-top: 10px;
 }
 
+/* Päivän kunto, 2 krt/vko -rytmi & AI-kevennys */
+.smart-readiness-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.smart-signal-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.smart-signal-card.is-warn {
+  border-left: 4px solid #D97706;
+  background: #FFFBEB;
+}
+
+.smart-signal-card.is-info {
+  border-left: 4px solid var(--tak-navy);
+  background: #F1F5F9;
+}
+
+.smart-signal-body {
+  flex: 1 1 220px;
+}
+
+.smart-signal-body strong {
+  display: block;
+  font-size: 0.9rem;
+  color: var(--tak-navy);
+  margin-bottom: 2px;
+}
+
+.smart-signal-body p {
+  margin: 0;
+  color: var(--ink-muted);
+}
+
+.ai-readiness-drawer summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-adjust-form {
+  margin-top: 10px;
+}
+
+.ai-reason-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-reason-chips .pr-filter-pill.is-selected {
+  background: var(--tak-navy);
+  color: #FFFFFF;
+  border-color: var(--tak-navy);
+}
+
+/* Lajisuhdeanalyysi (1RM-suhteet) */
+.ratio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.ratio-item {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+.ratio-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.ratio-pct {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--tak-navy);
+}
+
+.ratio-bar-track {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: #E2E8F0;
+  overflow: hidden;
+  margin: 6px 0;
+}
+
+.ratio-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--tak-navy);
+}
+
+.ratio-bar-fill.is-good {
+  background: #15803D;
+}
+
+.ratio-bar-fill.is-warn {
+  background: #D97706;
+}
+
+.ratio-summary-note {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: #F1F5F9;
+  border-left: 3px solid var(--tak-navy);
+  font-size: 0.84rem;
+  color: var(--tak-navy);
+}
+
 .pr-list {
   display: flex;
   flex-direction: column;
