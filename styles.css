@@ -2507,3 +2507,452 @@ code {
   padding: 8px 10px;
   margin-bottom: 10px;
 }
+
+/* ==========================================================================
+   TIIVIS MOBIILINÄKYMÄ: AI-HAITARI, SULJETTAVAT LIIKEKORTIT, SARJARIVIT & MODAALI
+   ========================================================================== */
+
+/* 1. AI-yksilöinti oletuksena suljettuna haitarina */
+.ai-summary-accordion {
+  padding: 11px 14px;
+  margin-bottom: 12px;
+}
+
+.ai-summary-accordion summary.ai-summary-head {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 0;
+  user-select: none;
+}
+
+.ai-summary-accordion summary.ai-summary-head::-webkit-details-marker {
+  display: none;
+}
+
+.ai-summary-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ai-summary-chevron {
+  font-size: 0.95rem;
+  color: #7A4C03;
+  transition: transform 0.16s ease;
+  flex-shrink: 0;
+}
+
+.ai-summary-accordion[open] .ai-summary-chevron {
+  transform: rotate(180deg);
+}
+
+.ai-summary-accordion[open] summary.ai-summary-head {
+  margin-bottom: 8px;
+}
+
+/* 2. Suljettavat liikekortit (accordion) */
+.exercise-card {
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+
+.exercise-card.is-collapsed {
+  padding: 10px 14px;
+}
+
+.exercise-card.is-complete {
+  border-color: #B7E1C8;
+}
+
+.exercise-header-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+}
+
+.exercise-header-btn .exercise-title-group {
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+
+.exercise-title-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.exercise-card .exercise-name {
+  font-size: 1.24rem;
+  line-height: 1.18;
+  margin: 0;
+}
+
+.exercise-card.is-collapsed .exercise-name {
+  font-size: 1.14rem;
+}
+
+.exercise-order.is-complete {
+  background: var(--tak-green);
+  color: #FFFFFF;
+}
+
+.exercise-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.exercise-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.exercise-progress-pill.is-complete {
+  background: var(--tak-green-soft);
+  border-color: #8FD1AE;
+  color: var(--tak-green);
+}
+
+.exercise-chevron {
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+  width: 14px;
+  text-align: center;
+}
+
+.exercise-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.exercise-body .note-stack {
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.exercise-body .coach-note-box,
+.exercise-body .ai-note-box {
+  padding: 7px 10px;
+  font-size: 0.84rem;
+}
+
+/* 3. Tiiviit yksiriviset sarjarivit + inline-muokkaus + ⋮-valikko */
+.exercise-body .set-list {
+  gap: 6px;
+}
+
+.set-row.is-compact {
+  position: relative;
+  padding: 6px 8px;
+  gap: 0;
+  border-width: 1px;
+}
+
+.set-row.is-compact.has-menu-open {
+  z-index: 25;
+}
+
+.set-compact-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.set-row.is-compact .set-left {
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.set-check-btn.is-compact {
+  width: 28px;
+  height: 28px;
+}
+
+.set-check-btn.is-compact svg {
+  width: 15px;
+  height: 15px;
+}
+
+.set-num {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--tak-navy);
+}
+
+.set-row.is-compact .set-label-line {
+  gap: 5px;
+  font-size: 0.8rem;
+}
+
+.set-row.is-compact .badge {
+  padding: 1px 6px;
+  font-size: 0.68rem;
+}
+
+.set-compact-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.set-inline-val {
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 7px;
+  padding: 4px 7px;
+  cursor: pointer;
+  font-family: var(--font-body);
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.2;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.set-inline-val:hover,
+.set-inline-val:focus-visible {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  outline: none;
+}
+
+.set-inline-val.is-reps {
+  color: var(--ink-secondary);
+  font-size: 0.85rem;
+}
+
+.set-inline-val.is-weight {
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--tak-navy);
+  letter-spacing: 0.01em;
+}
+
+.set-row.is-skipped .set-inline-val {
+  text-decoration: line-through;
+  color: var(--ink-muted);
+}
+
+.set-inline-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.set-inline-input {
+  height: 30px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1.5px solid var(--tak-navy);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.set-inline-input.is-weight {
+  width: 64px;
+}
+
+.set-inline-ok {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: none;
+  background: var(--tak-navy);
+  color: #FFFFFF;
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.set-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.set-menu-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 1.1rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.set-menu-btn:hover,
+.set-menu-btn[aria-expanded="true"] {
+  background: var(--bg-subtle);
+  color: var(--tak-navy);
+}
+
+.set-menu-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 176px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  padding: 4px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.set-menu-item {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-body);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.set-menu-item:hover {
+  background: var(--bg-subtle);
+}
+
+.set-menu-item.is-danger {
+  color: var(--tak-crimson);
+}
+
+.set-menu-item.is-danger:hover {
+  background: #FCEEEF;
+}
+
+/* 4. Treenin lopetuspainike & kirjausmodaali */
+.finish-workout-bar {
+  margin: 16px 0 12px;
+}
+
+.finish-workout-cta {
+  padding: 14px 18px;
+  font-size: 1rem;
+}
+
+.workout-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(17, 34, 54, 0.56);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px;
+  backdrop-filter: blur(2px);
+}
+
+@media (min-width: 640px) {
+  .workout-modal-backdrop {
+    align-items: center;
+    padding: 24px;
+  }
+}
+
+.workout-modal-sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: 90dvh;
+  overflow-y: auto;
+  background: var(--bg-surface);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 18px 48px rgba(17, 34, 54, 0.34);
+  padding: 0 18px 20px;
+}
+
+.workout-modal-top {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--bg-surface);
+  padding: 16px 0 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.workout-modal-top h3 {
+  font-size: 1.55rem;
+  font-weight: 800;
+  color: var(--tak-navy);
+  margin: 0;
+}
+
+.workout-modal-close {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  color: var(--ink-secondary);
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.workout-modal-close:hover {
+  background: var(--bg-subtle);
+  color: var(--tak-navy);
+}
+
+.log-form-modal-body {
+  padding-top: 2px;
+}
+
