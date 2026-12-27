@@ -2298,24 +2298,25 @@ function generateInitialWorkoutsForAthlete_(athlete) {
 
     const prompt =
       'Olet Turun Atleettiklubin (TAK) painonnostovalmentaja. ' +
-      'Yksilöi urheilijalle tulevat harjoitukset hänen profiilinsa perusteella.\n\n' +
+      'Yksilöi urheilijalle tulevat harjoitukset hänen profiilinsa ja 1RM-suhteidensa perusteella.\n\n' +
       'URHEILIJAN PROFIILI:\n' + JSON.stringify(anonProfile) +
       '\n\nTULEVAT HARJOITUKSET:\n' + JSON.stringify(compactWorkouts) +
       '\n\nOHJEET:\n' +
-      '1. Kirjoita jokaiseen harjoitukseen tiivis suomenkielinen `ai_muutokset` (1–2 virkettä) siitä, mitä urheilijan kannattaa huomioida oman profiilinsa (vahvuudet, heikkoudet, vammat, ikä/palautuminen) perusteella.\n' +
-      '2. Voit lisätä 1–3 keskeisimmälle liikkeelle per harjoitus lyhyen suomenkielisen `ai_note`-vinkin. Jos urheilijalla on vammoja/rajoitteita tai hidas palautuminen, voit tarvittaessa antaa `pct_delta` (esim. -5) tai `drop_last_set: true`.\n' +
-      '3. Palauta VAIN kelvollinen JSON muodossa:\n' +
+      '1. Kirjoita jokaiseen harjoitukseen tiivis suomenkielinen `ai_muutokset` (1–2 virkettä) siitä, mitä urheilijan kannattaa huomioida oman profiilinsa (vahvuudet, heikkoudet, vammat, ikä/palautuminen, 1RM-suhteet) perusteella.\n' +
+      '2. Lisää JOKAISEEN harjoitukseen 2–3 keskeisimmälle liikkeelle lyhyt, konkreettinen suomenkielinen `ai_note`-vinkki (1 lause, esim. tekniikkapainotus, nostolinja, palautuminen tai kuormanhallinta) — tee tämä aina, vaikka vammoja ei olisi kirjattu. Jos urheilijalla on vammoja/rajoitteita tai hidas palautuminen, voit tarvittaessa antaa `pct_delta` (esim. -5) tai `drop_last_set: true`.\n' +
+      '3. Säilytä jokaisen harjoituksen tarkka `program_id` samana kuin syötteessä.\n' +
+      '4. Palauta VAIN kelvollinen JSON muodossa:\n' +
       '{ "workouts": [ { "program_id": "PRG-027", "ai_muutokset": "...", "exercise_notes": [ { "order": 1, "ai_note": "...", "pct_delta": 0, "drop_last_set": false } ] } ] }';
 
     const aiRes = callGeminiJson_(prompt);
     const list = aiRes && aiRes.data && Array.isArray(aiRes.data.workouts) ? aiRes.data.workouts : [];
     const byPid = {};
     list.forEach(function (w) {
-      if (w && w.program_id) byPid[String(w.program_id).trim()] = w;
+      if (w && w.program_id) byPid[String(w.program_id).trim().toLowerCase()] = w;
     });
 
-    prepared.forEach(function (item) {
-      const aiItem = byPid[item.program_id];
+    prepared.forEach(function (item, idx) {
+      const aiItem = byPid[String(item.program_id || '').trim().toLowerCase()] || list[idx];
       if (!aiItem) return;
       if (aiItem.ai_muutokset) {
         item.ai_muutokset = sanitizeSheetText_(aiItem.ai_muutokset, 800);
@@ -2323,8 +2324,8 @@ function generateInitialWorkoutsForAthlete_(athlete) {
       const notes = Array.isArray(aiItem.exercise_notes) ? aiItem.exercise_notes : [];
       notes.forEach(function (n) {
         const ord = Number(n.order);
-        const ex = (item.treeni.exercises || []).filter(function (e, idx) {
-          return (Number(e.order) || (idx + 1)) === ord;
+        const ex = (item.treeni.exercises || []).filter(function (e, eIdx) {
+          return (Number(e.order) || (eIdx + 1)) === ord;
         })[0];
         if (!ex) return;
         if (n.ai_note) {
@@ -2348,11 +2349,12 @@ function generateInitialWorkoutsForAthlete_(athlete) {
       recalculateWorkoutJsonWeights_(item.treeni, athlete);
     });
 
-    aiUsed = true;
+    aiUsed = list.length > 0;
     modelUsed = aiRes.model || '';
   } catch (e) {
-    // Fallback: tallennetaan 1RM-lasketut harjoitukset ilman AI-muutoksia
+    // Fallback: tallennetaan 1RM-lasketut harjoitukset ilman AI-muutoksia, mutta välitetään virhesyy
     aiUsed = false;
+    var aiError = formatError_(e);
   }
 
   // Tallennetaan uudet harjoitukset Yksiloidyt_Treenit-välilehdelle tilassa Julkaistu
@@ -2381,12 +2383,138 @@ function generateInitialWorkoutsForAthlete_(athlete) {
     wSheet.getRange(wSheet.getLastRow() + 1, 1, rowsToAppend.length, wHeaders.length).setValues(rowsToAppend);
   }
 
-  return { created: rowsToAppend.length, ai_used: aiUsed, model: modelUsed };
+  return {
+    created: rowsToAppend.length,
+    ai_used: aiUsed,
+    model: modelUsed,
+    ai_error: typeof aiError === 'string' ? aiError : ''
+  };
+}
+
+/**
+ * Päivittää urheilijan olemassa oleviin Julkaistu-tilaisiin harjoituksiin
+ * Gemini AI:n yksilöidyt ai_muutokset ja liikekohtaiset ai_note-vinkit.
+ */
+function enrichExistingWorkoutsWithAi_(athlete) {
+  const myId = String(athlete.athlete_id || '').trim().toLowerCase();
+  const wSheet = getSheetOrThrow_(CONFIG.SHEETS.WORKOUTS);
+  const data = wSheet.getDataRange().getValues();
+  if (data.length < 2) {
+    return { updated: 0, ai_used: false, reason: 'Ei julkaistuja harjoituksia.' };
+  }
+
+  const headers = data[0].map(function (h) { return String(h).trim(); });
+  const aidCol = headers.indexOf('athlete_id');
+  const statusCol = headers.indexOf('tila');
+  const widCol = headers.indexOf('workout_id');
+  const pidCol = headers.indexOf('program_id');
+  const aiCol = headers.indexOf('ai_muutokset');
+  const jsonCol = headers.indexOf('treeni_json');
+
+  const targets = [];
+  for (let r = 1; r < data.length; r++) {
+    const rowAid = String(data[r][aidCol] || '').trim().toLowerCase();
+    const rowSt = String(data[r][statusCol] || '').trim().toLowerCase();
+    if (rowAid !== myId || rowSt !== 'julkaistu') continue;
+    try {
+      const parsed = JSON.parse(String(data[r][jsonCol] || ''));
+      if (!parsed || !Array.isArray(parsed.exercises) || !parsed.exercises.length) continue;
+      targets.push({
+        rowNum: r + 1,
+        workout_id: String(data[r][widCol] || '').trim(),
+        program_id: String(data[r][pidCol] || '').trim() || String(data[r][widCol] || '').trim(),
+        treeni: parsed
+      });
+    } catch (e) {
+      // ohitetaan
+    }
+  }
+
+  if (!targets.length) {
+    return { updated: 0, ai_used: false, reason: 'Urheilijalla ei ole julkaistuja harjoituksia päivitettäväksi.' };
+  }
+
+  const maxes = {};
+  CONFIG.MAX_FIELDS.forEach(function (f) {
+    if (athlete[f] !== '' && athlete[f] !== undefined && athlete[f] !== null) {
+      maxes[f] = Number(athlete[f]);
+    }
+  });
+  const anonProfile = {
+    ikaluokka: athlete.ikaluokka || '',
+    syntymavuosi: athlete.syntymavuosi || '',
+    paino_kg: athlete.paino_kg || '',
+    vahvuudet: athlete.vahvuudet || '',
+    heikkoudet: athlete.heikkoudet || '',
+    vammat_rajoitteet: athlete.vammat_rajoitteet || '',
+    palautumisprofiili: athlete.palautumisprofiili || '',
+    maksimit_1rm: maxes
+  };
+
+  const compactWorkouts = targets.map(function (t) {
+    return {
+      program_id: t.program_id,
+      title: t.treeni.title || t.workout_id,
+      exercises: (t.treeni.exercises || []).map(function (ex, idx) {
+        return {
+          order: ex.order || (idx + 1),
+          name: ex.name,
+          sets_count: Array.isArray(ex.sets) ? ex.sets.length : 0,
+          pcts: (ex.sets || []).map(function (s) { return s.pct || ''; }).filter(Boolean).join(', ')
+        };
+      })
+    };
+  });
+
+  const prompt =
+    'Olet Turun Atleettiklubin (TAK) painonnostovalmentaja. ' +
+    'Lisää urheilijan tuleviin harjoituksiin yksilölliset valmennusvinkit hänen profiilinsa ja 1RM-suhteidensa perusteella.\n\n' +
+    'URHEILIJAN PROFIILI:\n' + JSON.stringify(anonProfile) +
+    '\n\nTULEVAT HARJOITUKSET:\n' + JSON.stringify(compactWorkouts) +
+    '\n\nOHJEET:\n' +
+    '1. Kirjoita jokaiseen harjoitukseen tiivis suomenkielinen `ai_muutokset` (1–2 virkettä) profiilin ja 1RM-suhteiden pohjalta.\n' +
+    '2. Lisää JOKAISEEN harjoitukseen 2–3 keskeisimmälle liikkeelle lyhyt, konkreettinen suomenkielinen `ai_note`-vinkki (1 lause).\n' +
+    '3. Säilytä jokaisen harjoituksen tarkka `program_id` samana kuin syötteessä.\n' +
+    '4. Palauta VAIN kelvollinen JSON muodossa:\n' +
+    '{ "workouts": [ { "program_id": "PRG-027", "ai_muutokset": "...", "exercise_notes": [ { "order": 1, "ai_note": "..." } ] } ] }';
+
+  const aiRes = callGeminiJson_(prompt);
+  const list = aiRes && aiRes.data && Array.isArray(aiRes.data.workouts) ? aiRes.data.workouts : [];
+  const byPid = {};
+  list.forEach(function (w) {
+    if (w && w.program_id) byPid[String(w.program_id).trim().toLowerCase()] = w;
+  });
+
+  let updated = 0;
+  targets.forEach(function (t, idx) {
+    const aiItem = byPid[String(t.program_id || '').trim().toLowerCase()] || list[idx];
+    if (!aiItem) return;
+    const notes = Array.isArray(aiItem.exercise_notes) ? aiItem.exercise_notes : [];
+    notes.forEach(function (n) {
+      const ord = Number(n.order);
+      const ex = (t.treeni.exercises || []).filter(function (e, eIdx) {
+        return (Number(e.order) || (eIdx + 1)) === ord;
+      })[0];
+      if (ex && n.ai_note) {
+        ex.ai_note = sanitizeSheetText_(n.ai_note, 300);
+      }
+    });
+    if (aiCol !== -1 && aiItem.ai_muutokset) {
+      wSheet.getRange(t.rowNum, aiCol + 1).setValue(sanitizeSheetText_(aiItem.ai_muutokset, 800));
+    }
+    if (jsonCol !== -1) {
+      wSheet.getRange(t.rowNum, jsonCol + 1).setValue(JSON.stringify(t.treeni));
+    }
+    updated++;
+  });
+
+  return { updated: updated, ai_used: updated > 0, model: aiRes.model || '' };
 }
 
 /**
  * Valmentajan / ylläpitäjän yhden klikkauksen toiminto:
- * Luo urheilijalle tulevat yksilöidyt harjoitukset (1RM + Gemini AI).
+ * Luo urheilijalle tulevat yksilöidyt harjoitukset (1RM + Gemini AI)
+ * tai rikastaa olemassa olevat harjoitukset AI-huomioilla (mode: 'enrich_ai').
  */
 function handleGenerateWorkoutsForAthlete_(user, payload) {
   if (!isCoach_(user)) {
@@ -2415,14 +2543,31 @@ function handleGenerateWorkoutsForAthlete_(user, payload) {
     throw new Error('Palvelin on tilapäisesti varattu, yritä hetken kuluttua uudelleen.');
   }
   try {
+    const mode = String(payload.mode || 'create').trim().toLowerCase();
+    if (mode === 'enrich_ai') {
+      const enrichRes = enrichExistingWorkoutsWithAi_(targetAthlete);
+      return {
+        ok: true,
+        mode: 'enrich_ai',
+        target_athlete_id: targetId,
+        athlete_name: targetAthlete.nimi || targetId,
+        updated: enrichRes.updated || 0,
+        ai_used: Boolean(enrichRes.ai_used),
+        model: enrichRes.model || '',
+        reason: enrichRes.reason || ''
+      };
+    }
+
     const res = generateInitialWorkoutsForAthlete_(targetAthlete);
     return {
       ok: true,
+      mode: 'create',
       target_athlete_id: targetId,
       athlete_name: targetAthlete.nimi || targetId,
       created: res.created || 0,
       ai_used: Boolean(res.ai_used),
       model: res.model || '',
+      ai_error: res.ai_error || '',
       reason: res.reason || ''
     };
   } finally {
