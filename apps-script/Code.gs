@@ -2389,7 +2389,7 @@ function generateInitialWorkoutsForAthlete_(athlete) {
  * Luo urheilijalle tulevat yksilöidyt harjoitukset (1RM + Gemini AI).
  */
 function handleGenerateWorkoutsForAthlete_(user, payload) {
-  if (!isCoachOrAdmin_(user)) {
+  if (!isCoach_(user)) {
     throw new Error('Vain valmentaja tai ylläpitäjä voi luoda harjoituksia urheilijalle.');
   }
   const targetId = String(payload.target_athlete_id || '').trim();
