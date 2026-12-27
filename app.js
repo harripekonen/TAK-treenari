@@ -5000,6 +5000,17 @@
               '<div class="badge badge-navy tabular" style="font-size:0.9rem;padding:6px 12px;">Yhteistulos ' + (total > 0 ? total + ' kg' : '–') + '</div>' +
             '</div>' +
 
+            (athWorkouts.length === 0
+              ? '<div style="margin:10px 0 12px;padding:10px 12px;border-radius:var(--radius-sm);background:var(--tak-gold-soft);border:1px solid var(--tak-gold-border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
+                  '<div style="font-size:0.86rem;color:#543605;">' +
+                    '<strong>Ei tulevia harjoituksia</strong> — luo urheilijalle ryhmän (' + escapeHtml(ath.ryhma || '–') + ') tulevat treenit 1RM-maksimien ja profiilin pohjalta.' +
+                  '</div>' +
+                  '<button type="button" class="btn btn-accent btn-sm" data-generate-workouts="' + safeId + '" data-generate-name="' + escapeHtml(ath.nimi) + '">' +
+                    iconSpark() + '<span>Luo tulevat harjoitukset (AI)</span>' +
+                  '</button>' +
+                '</div>'
+              : '') +
+
             '<div class="mini-max-grid">' + miniMaxHtml + '</div>' +
 
             '<div class="profile-notes-grid">' +
@@ -5189,6 +5200,36 @@
           showToast(err.message || 'Koodin nollaus epäonnistui.', 'error');
         } finally {
           btn.disabled = false;
+        }
+      });
+    });
+
+    // Yhden klikkauksen tulevien harjoitusten luonti (1RM + Gemini AI)
+    container.querySelectorAll('[data-generate-workouts]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const targetId = btn.getAttribute('data-generate-workouts');
+        const targetName = btn.getAttribute('data-generate-name') || targetId;
+        const origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.textContent = 'Luodaan harjoituksia AI:lla…';
+
+        try {
+          const res = await apiCall('generateWorkoutsForAthlete', { target_athlete_id: targetId });
+          state.coachData = await apiCall('getCoachDashboard');
+          renderCoachAthletesPanel();
+          const created = Number(res.created) || 0;
+          if (created > 0) {
+            showToast(
+              'Luotiin ' + created + ' yksilöityä harjoitusta urheilijalle ' + targetName + (res.ai_used ? ' (AI)!' : '!'),
+              'success'
+            );
+          } else {
+            showToast(res.reason || 'Uusia harjoituksia ei luotu urheilijalle ' + targetName + '.', 'info');
+          }
+        } catch (err) {
+          showToast(err.message || 'Harjoitusten luonti epäonnistui.', 'error');
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
         }
       });
     });

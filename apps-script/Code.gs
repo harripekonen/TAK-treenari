@@ -273,6 +273,9 @@ function routeRequest_(action, payload) {
     case 'resetAthletePin':
       return jsonResponse_(handleResetAthletePin_(user, payload));
 
+    case 'generateWorkoutsForAthlete':
+      return jsonResponse_(handleGenerateWorkoutsForAthlete_(user, payload));
+
     case 'getProgramsAndDrafts':
       return jsonResponse_(handleGetProgramsAndDrafts_(user));
 
@@ -2151,18 +2154,42 @@ function generateInitialWorkoutsForAthlete_(athlete) {
     );
   });
   if (existingForAthlete.length > 0) {
-    return { created: 0, ai_used: false };
+    return { created: 0, ai_used: false, reason: 'Urheilijalla on jo ' + existingForAthlete.length + ' tulevaa harjoitusta.' };
   }
 
-  // Haetaan ryhmän aktiiviset runko-ohjelmat
-  const groupPrograms = readOptionalSheetAsObjects_(CONFIG.SHEETS.PROGRAMS)
+  // Etsitään valmiit rakenteelliset pohjat (treeni_json) Yksiloidyt_Treenit-välilehdeltä ensin
+  const templateByProgramId = {};
+  allWorkouts.forEach(function (w) {
+    const pid = String(w.program_id || '').trim();
+    if (!pid || templateByProgramId[pid]) return;
+    const rawJson = String(w.treeni_json || '').trim();
+    if (!rawJson) return;
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (parsed && Array.isArray(parsed.exercises) && parsed.exercises.length > 0) {
+        templateByProgramId[pid] = parsed;
+      }
+    } catch (e) {
+      // ohitetaan rikkinäinen JSON
+    }
+  });
+
+  // Haetaan ryhmän aktiiviset runko-ohjelmat, joille löytyy valmis harjoituspohja
+  const allGroupPrograms = readOptionalSheetAsObjects_(CONFIG.SHEETS.PROGRAMS)
     .filter(function (p) {
       const grp = String(p.ryhma || '').trim().toLowerCase();
       const status = String(p.kasitelty || '').trim().toLowerCase();
       return grp === myGroup && status !== 'ohitettu';
     });
+  const groupPrograms = allGroupPrograms.filter(function (p) {
+    return Boolean(templateByProgramId[String(p.program_id || '').trim()]);
+  });
   if (!groupPrograms.length) {
-    return { created: 0, ai_used: false };
+    return {
+      created: 0,
+      ai_used: false,
+      reason: 'Ryhmälle "' + (athlete.ryhma || '') + '" ei löytynyt valmiita harjoituspohjia Runko_Ohjelmat / Yksiloidyt_Treenit -välilehdiltä.'
+    };
   }
 
   // Määritetään aloituskohta nykyinen_harjoitus- tai aloitusharjoitus-kentän perusteella
@@ -2186,15 +2213,15 @@ function generateInitialWorkoutsForAthlete_(athlete) {
     return -1;
   }
 
-  if (/^viimeksi\s+tehty\s*:/i.test(curText)) {
-    const idx = findProgramIndexByText_(curText);
-    if (idx !== -1) {
-      startIdx = idx + 1;
-    }
-  } else if (startText) {
+  if (startText) {
     const idx = findProgramIndexByText_(startText);
     if (idx !== -1) {
       startIdx = idx;
+    }
+  } else if (/^viimeksi\s+tehty\s*:/i.test(curText)) {
+    const idx = findProgramIndexByText_(curText);
+    if (idx !== -1) {
+      startIdx = idx + 1;
     }
   } else if (groupPrograms.length > 8) {
     startIdx = groupPrograms.length - 8;
@@ -2202,31 +2229,18 @@ function generateInitialWorkoutsForAthlete_(athlete) {
 
   const upcomingPrograms = groupPrograms.slice(startIdx, startIdx + 8);
   if (!upcomingPrograms.length) {
-    return { created: 0, ai_used: false };
+    return {
+      created: 0,
+      ai_used: false,
+      reason: 'Urheilijan ilmoittaman harjoituksen ("' + curText + '") jälkeen ei löytynyt uudempia pohjia ryhmässä "' + (athlete.ryhma || '') + '". Voit valita aloitusharjoituksen urheilijan profiilista.'
+    };
   }
-
-  // Etsitään valmiit rakenteelliset pohjat (treeni_json) Yksiloidyt_Treenit-välilehdeltä
-  const templateByProgramId = {};
-  allWorkouts.forEach(function (w) {
-    const pid = String(w.program_id || '').trim();
-    if (!pid || templateByProgramId[pid]) return;
-    const rawJson = String(w.treeni_json || '').trim();
-    if (!rawJson) return;
-    try {
-      const parsed = JSON.parse(rawJson);
-      if (parsed && Array.isArray(parsed.exercises) && parsed.exercises.length > 0) {
-        templateByProgramId[pid] = parsed;
-      }
-    } catch (e) {
-      // ohitetaan rikkinäinen JSON
-    }
-  });
 
   const prepared = [];
   upcomingPrograms.forEach(function (prog) {
     const pid = String(prog.program_id || '').trim();
     const tpl = templateByProgramId[pid];
-    if (!tpl) return; // vain valmiiksi rakenteistetut pohjat nopeaan luontiin
+    if (!tpl) return;
     const cloned = JSON.parse(JSON.stringify(tpl));
     if (!cloned.title) cloned.title = String(prog.harjoitus_nimi || pid).trim();
     // Puhdistetaan mallirivin mahdolliset toisen urheilijan yksilölliset AI-huomiot
@@ -2238,12 +2252,12 @@ function generateInitialWorkoutsForAthlete_(athlete) {
       program_id: pid,
       title: cloned.title,
       treeni: cloned,
-      ai_muutokset: 'Laskettu automaattisesti 1RM-maksimeistasi alkukyselyn pohjalta.'
+      ai_muutokset: 'Laskettu automaattisesti 1RM-maksimeistasi profiilin pohjalta.'
     });
   });
 
   if (!prepared.length) {
-    return { created: 0, ai_used: false };
+    return { created: 0, ai_used: false, reason: 'Ei luotavia harjoituksia.' };
   }
 
   // Yksi nopea Gemini API -kutsu kaikille tuleville treeneille (kompakti JSON-diff)
@@ -2284,7 +2298,7 @@ function generateInitialWorkoutsForAthlete_(athlete) {
 
     const prompt =
       'Olet Turun Atleettiklubin (TAK) painonnostovalmentaja. ' +
-      'Uusi urheilija on juuri täyttänyt alkukyselyn. Yksilöi hänelle tulevat harjoitukset profiilin perusteella.\n\n' +
+      'Yksilöi urheilijalle tulevat harjoitukset hänen profiilinsa perusteella.\n\n' +
       'URHEILIJAN PROFIILI:\n' + JSON.stringify(anonProfile) +
       '\n\nTULEVAT HARJOITUKSET:\n' + JSON.stringify(compactWorkouts) +
       '\n\nOHJEET:\n' +
@@ -2368,6 +2382,52 @@ function generateInitialWorkoutsForAthlete_(athlete) {
   }
 
   return { created: rowsToAppend.length, ai_used: aiUsed, model: modelUsed };
+}
+
+/**
+ * Valmentajan / ylläpitäjän yhden klikkauksen toiminto:
+ * Luo urheilijalle tulevat yksilöidyt harjoitukset (1RM + Gemini AI).
+ */
+function handleGenerateWorkoutsForAthlete_(user, payload) {
+  if (!isCoachOrAdmin_(user)) {
+    throw new Error('Vain valmentaja tai ylläpitäjä voi luoda harjoituksia urheilijalle.');
+  }
+  const targetId = String(payload.target_athlete_id || '').trim();
+  if (!targetId) {
+    throw new Error('target_athlete_id puuttuu.');
+  }
+
+  const targetAthlete = findAthleteRowById_(targetId);
+  if (!targetAthlete) {
+    throw new Error('Urheilijaa "' + targetId + '" ei löytynyt.');
+  }
+
+  if (!isAdmin_(user)) {
+    const myGroup = String(user.ryhma || '').trim().toLowerCase();
+    const athGroup = String(targetAthlete.ryhma || '').trim().toLowerCase();
+    if (myGroup !== athGroup) {
+      throw new Error('Voit luoda harjoituksia vain oman ryhmäsi urheilijoille.');
+    }
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    throw new Error('Palvelin on tilapäisesti varattu, yritä hetken kuluttua uudelleen.');
+  }
+  try {
+    const res = generateInitialWorkoutsForAthlete_(targetAthlete);
+    return {
+      ok: true,
+      target_athlete_id: targetId,
+      athlete_name: targetAthlete.nimi || targetId,
+      created: res.created || 0,
+      ai_used: Boolean(res.ai_used),
+      model: res.model || '',
+      reason: res.reason || ''
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function handleGetProgramsAndDrafts_(user) {
