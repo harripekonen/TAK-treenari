@@ -561,6 +561,24 @@ function getOrCreateGroupsSheet_() {
   return sheet;
 }
 
+function formatDateCell_(val) {
+  if (!val) return '';
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return Utilities.formatDate(val, CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  }
+  return String(val).trim();
+}
+
+function getOrCreatePrSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(CONFIG.SHEETS.PR_HISTORY);
+  if (!sheet) {
+    sheet = ss.insertSheet(CONFIG.SHEETS.PR_HISTORY);
+    sheet.appendRow(['pr_id', 'athlete_id', 'liike', 'toistot', 'tulos_kg', 'pvm', 'huomio']);
+  }
+  return sheet;
+}
+
 function readAllGroups_() {
   const rows = readOptionalSheetAsObjects_(CONFIG.SHEETS.GROUPS);
   if (!rows.length) {
