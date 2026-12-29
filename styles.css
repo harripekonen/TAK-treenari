@@ -3252,4 +3252,139 @@ code {
   background: var(--bg-subtle);
 }
 
+/* ==========================================================================
+   VAIHE A: RYHMIEN HALLINTA, URHEILIJAN SIIRTO/TILA & SEURAN KIRJASTO
+   ========================================================================== */
+
+.group-mgmt-card {
+  border-left: 4px solid var(--tak-navy);
+}
+
+.group-mgmt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.group-mgmt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+}
+
+.group-mgmt-row.is-archived {
+  opacity: 0.72;
+}
+
+.group-mgmt-info {
+  flex: 1;
+  min-width: 220px;
+}
+
+.coach-checks-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.coach-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--tak-navy);
+  cursor: pointer;
+}
+
+.coach-check-chip input {
+  width: auto;
+  margin: 0;
+}
+
+.athlete-admin-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+@media (min-width: 720px) {
+  .athlete-admin-split {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  }
+}
+
+.athlete-admin-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.transfer-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 0.8rem;
+  color: var(--ink-secondary);
+}
+
+.transfer-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  margin: 0;
+}
+
+.transfer-checks input {
+  width: auto;
+  margin: 0;
+}
+
+.club-library-drawer {
+  margin-top: 10px;
+}
+
+.club-lib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.club-lib-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.club-lib-pre {
+  margin-top: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--bg-inset);
+  font-family: inherit;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+}
+
+
 
