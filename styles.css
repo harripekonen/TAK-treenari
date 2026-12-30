@@ -3386,5 +3386,90 @@ code {
   overflow: auto;
 }
 
+/* ==========================================================================
+   AI-MUKAUTUKSEN YHTEENVETO, ENNEN -> JÄLKEEN DIFF & PALAUTUS
+   ========================================================================== */
+.ai-diff-card {
+  background: #FFFBF2;
+  border: 1px solid #F0D9A8;
+  border-left: 4px solid #C88A1E;
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.ai-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.ai-diff-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  color: var(--tak-navy);
+  font-size: 0.9rem;
+}
+
+.ai-diff-metrics {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(200, 138, 30, 0.22);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  margin-bottom: 8px;
+}
+
+.ai-diff-summary {
+  font-size: 0.86rem;
+  color: var(--ink-primary);
+  margin: 0 0 6px;
+  line-height: 1.45;
+}
+
+.ai-diff-meta-line {
+  font-size: 0.79rem;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+  margin-top: 4px;
+}
+
+.ai-diff-gap {
+  color: #7A4C03;
+}
+
+.ai-diff-details {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(200, 138, 30, 0.35);
+}
+
+.ai-diff-details summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--tak-navy);
+  user-select: none;
+}
+
+.ai-diff-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.81rem;
+  color: var(--ink-primary);
+}
+
 
 

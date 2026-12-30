@@ -199,6 +199,7 @@ function routeRequest_(action, payload) {
     'skipWorkout',
     'createCustomWorkout',
     'aiAdjustWorkout',
+    'revertAiAdjustWorkout',
     'updateMaxes',
     'updateProfile',
     'addPrRecord',
@@ -249,6 +250,9 @@ function routeRequest_(action, payload) {
 
     case 'aiAdjustWorkout':
       return jsonResponse_(handleAiAdjustWorkout_(user, payload));
+
+    case 'revertAiAdjustWorkout':
+      return jsonResponse_(handleRevertAiAdjustWorkout_(user, payload));
 
     case 'updateMaxes':
       return jsonResponse_(handleUpdateMaxes_(user, payload));
@@ -1800,6 +1804,25 @@ function handleAiAdjustWorkout_(user, payload) {
       return { ok: false, error: 'Harjoituksen JSON-rakenne on virheellinen.' };
     }
 
+    const currentAiSummary = aiCol !== -1 ? String(data[foundRow][aiCol] || '').trim() : '';
+
+    // Säilytetään alkuperäinen, koskematon harjoitus ennen ensimmäistä mukautusta,
+    // jotta (1) käyttäjä näkee tarkat ennen -> jälkeen -muutokset, (2) voi perua mukautuksen
+    // yhdellä klikkauksella ja (3) uudelleenmukautus ei koskaan tuplakevennä treeniä.
+    const backup = workoutObj.ai_backup && Array.isArray(workoutObj.ai_backup.exercises)
+      ? workoutObj.ai_backup
+      : {
+          title: workoutObj.title || 'Harjoitus',
+          exercises: JSON.parse(JSON.stringify(workoutObj.exercises || [])),
+          ai_muutokset: currentAiSummary
+        };
+
+    // Käytetään Geminin pohjana aina alkuperäistä harjoitusta (ei aiemmin kevennettyä versiota)
+    const baseWorkoutForAi = {
+      title: backup.title || workoutObj.title || 'Harjoitus',
+      exercises: JSON.parse(JSON.stringify(backup.exercises || []))
+    };
+
     // Haetaan viimeiset 5 treenilokia kontekstiksi (ilman henkilötietoja)
     const recentLogs = readSheetAsObjects_(CONFIG.SHEETS.LOGS)
       .filter(function (l) {
@@ -1812,6 +1835,7 @@ function handleAiAdjustWorkout_(user, payload) {
       .map(function (l) {
         return {
           pvm: l.suoritettu_pvm,
+          harjoitus: l.treeni_otsikko || l.workout_id || '',
           vireys_1_5: l.vireystila_1_5,
           rpe_1_10: l.rpe_1_10,
           pummit: l.pummit_kpl,
@@ -1841,28 +1865,34 @@ function handleAiAdjustWorkout_(user, payload) {
     };
 
     const reasonDescriptions = {
-      sick: 'Urheilija on ollut äskettäin kipeänä ja palaa nyt harjoitteluun. Kevennä selvästi (esim. -8..-12 % kuormasta ja/tai 1-2 kovinta työsarjaa pois), pidä tekniikka kevyenä ja herättelevänä.',
-      long_break: 'Edellisestä harjoituksesta on kulunut yli viikko (' + (daysSinceLast || '7+') + ' pv). Kevennä hallitusti (esim. -5..-8 % tai viimeinen kova sarja pois), jotta paluu salille on turvallinen ja teknisesti puhdas.',
-      tired: 'Urheilija on tänään väsynyt / heikko vireystila. Kevennä maltillisesti (-5..-8 % kuormasta tai pudota viimeinen kova työsarja).',
-      high_rpe: 'Viimeisimmät treenit ovat olleet erittäin kuormittavia (korkea RPE / rasitus). Kevennä hallitusti volyymia tai prosentteja ylikuormituksen estämiseksi.',
-      pain: 'Urheilijalla on tänään kolotusta/kipua alueella: ' + (painArea || 'tarkentamaton') + '. Kevennä tai suojaa kyseistä aluetta kuormittavia liikkeitä, pidä muut liikkeet mahdollisimman ennallaan.',
-      custom: 'Mukauta harjoitus urheilijan päivän tilanteen ja huomion perusteella.'
+      sick: 'Urheilija on ollut äskettäin kipeänä ja palaa nyt harjoitteluun. Kevennä selvästi mutta hallitusti (-8…-12 % kuormasta ja tarvittaessa 1–2 kovinta työsarjaa pois pääliikkeistä). Pidä liikkeet mukana kevyenä ja herättelevänä.',
+      long_break: 'Edellisestä harjoituksesta on kulunut yli viikko (' + (daysSinceLast || '7+') + ' pv). Kevennä hallitusti: pudota JOKO -5…-8 % kuormasta TAI 1–2 kovinta työsarjaa pois — älä leikkaa molempia rajusti samaan aikaan.',
+      tired: 'Urheilija on tänään väsynyt / heikko vireystila. Kevennä maltillisesti: pudota JOKO -5…-8 % kuormasta TAI viimeinen kova työsarja pois pääliikkeistä. Pidä perusrakenne ja apuliikkeet pääosin ennallaan.',
+      high_rpe: 'Viimeisimmät treenit ovat olleet kuormittavia (korkea RPE / rasitus). Kevennä maltillisesti (-5…-7 % tai 1 työsarja pois kovimmista liikkeistä) ylikuormituksen estämiseksi.',
+      pain: 'Urheilijalla on tänään kolotusta/kipua alueella: ' + (painArea || 'tarkentamaton') + '. Kevennä tai suojaa VAIN kyseistä aluetta kuormittavia liikkeitä, pidä muut liikkeet mahdollisimman ennallaan.',
+      custom: 'Mukauta harjoitus maltillisesti ja perustellusti urheilijan päivän tilanteen ja huomion perusteella.'
     };
 
     const prompt =
       'Olet Turun Atleettiklubin (TAK) kokenut painonnostovalmentaja. ' +
       'Tehtäväsi on mukauttaa alla oleva YKSI harjoitus urheilijan tämän päivän kunnon mukaan.\n\n' +
+      'TÄRKEÄÄ LÄHTÖTILANTEESTA: Alla oleva harjoitus on puhdas valmentajan runko-ohjelma (ei aiemmin kevennetty). ' +
+      'Tee realistinen, maltillinen valmentajamainen mukautus — älä leikkaa samanaikaisesti sekä prosentteja että puolta sarjoista (paitsi varovaisessa paluussa sairaudesta).\n\n' +
       'TILANNE TÄNÄÄN: ' + (reasonDescriptions[reason] || reasonDescriptions.custom) + '\n' +
       (note ? 'URHEILIJAN OMA HUOMIO: ' + note + '\n' : '') +
       '\nURHEILIJAN PROFIILI:\n' + JSON.stringify(anonProfile) +
       '\n\nVIIMEISIMMÄT TREENILOKIT:\n' + JSON.stringify(recentLogs) +
-      '\n\nALKUPERÄINEN HARJOITUS (JSON):\n' + JSON.stringify(workoutObj) +
+      '\n\nALKUPERÄINEN HARJOITUS (JSON):\n' + JSON.stringify(baseWorkoutForAi) +
       '\n\nOHJEET:\n' +
-      '1. Säilytä harjoituksen perusrakenne ja `title`, `order`, `name`, `ref_max`, `coach_note` -kentät.\n' +
+      '1. Säilytä harjoituksen perusrakenne ja `title`, `order`, `name`, `ref_max`, `coach_note` -kentät (älä lisää "(Kevennetty)"-tekstiä otsikkoon, käyttöliittymä näyttää tilan selkeästi).\n' +
       '2. Muokkaa vain tarvittavien liikkeiden `sets`-sarjojen prosentteja (`pct`, esim. "72%"), toistoja (`reps`) tai sarjamäärää, ja päivitä liikekohtainen `ai_note` suomeksi.\n' +
       '3. Kirjoita tiivis, konkreettinen suomenkielinen yhteenveto muutoksista kenttään `ai_muutokset` (2–3 virkettä).\n' +
-      '4. Palauta VAIN kelvollinen JSON täsmälleen muodossa:\n' +
-      '{ "ai_muutokset": "...", "treeni_json": { "title": "...", "exercises": [ { "order": 1, "name": "...", "ref_max": "...", "coach_note": "...", "ai_note": "...", "sets": [ { "reps": "3", "pct": "70%", "weight_kg": "50" } ] } ] } }';
+      '4. Arvioi vastauksesi varmuus realistisesti kenttiin:\n' +
+      '   - `varmuus`: "korkea" (selkeä tilanne ja hyvä data), "keskitaso" (riittävä data, pieniä oletuksia) tai "matala" (vähän lokeja tai epäselvä tilanne)\n' +
+      '   - `varmuus_perustelu`: 1 tiivis lause suomeksi siitä, mihin dataan päätös perustuu\n' +
+      '   - `puuttuvat_tiedot`: lyhyt lause suomeksi siitä, mikä tieto jäi puuttumaan tai oletettiin (tai tyhjä merkkijono jos olennainen tieto oli saatavilla)\n' +
+      '5. Palauta VAIN kelvollinen JSON täsmälleen muodossa:\n' +
+      '{ "ai_muutokset": "...", "varmuus": "keskitaso", "varmuus_perustelu": "...", "puuttuvat_tiedot": "...", "treeni_json": { "title": "...", "exercises": [ { "order": 1, "name": "...", "ref_max": "...", "coach_note": "...", "ai_note": "...", "sets": [ { "reps": "3", "pct": "70%", "weight_kg": "50" } ] } ] } }';
 
     const aiRes = callGeminiJson_(prompt);
     const out = aiRes.data || {};
@@ -1872,11 +1902,27 @@ function handleAiAdjustWorkout_(user, payload) {
     }
 
     // Varmista title & lasketaan kaikki weight_kg tarkasti 1RM × pct perusteella
-    if (!newTreeni.title) newTreeni.title = workoutObj.title || 'Harjoitus';
+    newTreeni.title = backup.title || newTreeni.title || workoutObj.title || 'Harjoitus';
     recalculateWorkoutJsonWeights_(newTreeni, user);
 
+    // Tallennetaan varmuuskopio ja varmuusmetatiedot treeni_json-objektiin
+    const rawConf = String(out.varmuus || 'keskitaso').trim().toLowerCase();
+    const confidence = (rawConf === 'korkea' || rawConf === 'matala') ? rawConf : 'keskitaso';
+    newTreeni.ai_backup = backup;
+    newTreeni.ai_meta = {
+      reason: reason,
+      pain_area: painArea,
+      note: note,
+      confidence: confidence,
+      confidence_reason: sanitizeSheetText_(out.varmuus_perustelu || '', 300),
+      data_gaps: sanitizeSheetText_(out.puuttuvat_tiedot || '', 300),
+      logs_used: recentLogs.length,
+      model: aiRes.model || '',
+      adjusted_at: new Date().toISOString()
+    };
+
     const newAiSummary = sanitizeSheetText_(
-      out.ai_muutokset || 'Harjoitusta kevennetty päivän kunnon mukaan (AI).',
+      out.ai_muutokset || 'Harjoitusta mukautettu päivän kunnon mukaan (AI).',
       800
     );
 
@@ -1894,6 +1940,90 @@ function handleAiAdjustWorkout_(user, payload) {
       workout: updatedWorkout,
       workouts: refreshedWorkouts,
       model_used: aiRes.model
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleRevertAiAdjustWorkout_(user, payload) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+
+  try {
+    const myId = String(user.athlete_id || '').trim();
+    const workoutId = String(payload.workout_id || '').trim();
+    if (!workoutId) {
+      return { ok: false, error: 'Valitse palautettava harjoitus (workout_id puuttuu).' };
+    }
+
+    const sheet = getSheetOrThrow_(CONFIG.SHEETS.WORKOUTS);
+    const data = sheet.getDataRange().getValues();
+    if (data.length < 2) {
+      return { ok: false, error: 'Harjoitusta ei löytynyt.' };
+    }
+
+    const headers = data[0].map(function (h) { return String(h || '').trim(); });
+    const wIdCol = headers.indexOf('workout_id');
+    const athCol = headers.indexOf('athlete_id');
+    const statusCol = headers.indexOf('tila');
+    const aiCol = headers.indexOf('ai_muutokset');
+    const jsonCol = headers.indexOf('treeni_json');
+
+    let foundRow = -1;
+    let currentJsonStr = '';
+    for (let r = 1; r < data.length; r++) {
+      if (
+        String(data[r][wIdCol] || '').trim() === workoutId &&
+        String(data[r][athCol] || '').trim().toLowerCase() === myId.toLowerCase()
+      ) {
+        foundRow = r;
+        currentJsonStr = String(data[r][jsonCol] || '').trim();
+        break;
+      }
+    }
+
+    if (foundRow === -1) {
+      return { ok: false, error: 'Harjoitusta ei löytynyt omalta listaltasi.' };
+    }
+    const status = String(data[foundRow][statusCol] || '').trim().toLowerCase();
+    if (status !== CONFIG.PUBLISHED_STATUS.toLowerCase()) {
+      return { ok: false, error: 'Vain Julkaistu-tilassa olevan harjoituksen voi palauttaa.' };
+    }
+
+    let workoutObj;
+    try {
+      workoutObj = JSON.parse(currentJsonStr);
+    } catch (e) {
+      return { ok: false, error: 'Harjoituksen JSON-rakenne on virheellinen.' };
+    }
+
+    const backup = workoutObj.ai_backup;
+    if (!backup || !Array.isArray(backup.exercises)) {
+      return { ok: false, error: 'Harjoituksella ei ole tallennettua alkuperäistä versiota palautettavaksi.' };
+    }
+
+    const restored = {
+      title: backup.title || workoutObj.title || 'Harjoitus',
+      exercises: backup.exercises
+    };
+    recalculateWorkoutJsonWeights_(restored, user);
+
+    const rowNum = foundRow + 1;
+    if (aiCol !== -1) {
+      sheet.getRange(rowNum, aiCol + 1).setValue(sanitizeSheetText_(backup.ai_muutokset || '', 800));
+    }
+    sheet.getRange(rowNum, jsonCol + 1).setValue(JSON.stringify(restored));
+
+    const refreshedWorkouts = getAthletePublishedWorkouts_(myId);
+    const updatedWorkout = refreshedWorkouts.filter(function (w) {
+      return w.workout_id === workoutId;
+    })[0];
+
+    return {
+      ok: true,
+      workout: updatedWorkout,
+      workouts: refreshedWorkouts
     };
   } finally {
     lock.releaseLock();
@@ -2517,15 +2647,16 @@ function generateInitialWorkoutsForAthlete_(athlete) {
 
     const prompt =
       'Olet Turun Atleettiklubin (TAK) painonnostovalmentaja. ' +
-      'Yksilöi urheilijalle tulevat harjoitukset hänen profiilinsa ja 1RM-suhteidensa perusteella.\n\n' +
+      'Kirjoita urheilijalle sanalliset, profiiliin ja 1RM-suhteisiin perustuvat valmennusvinkit alla oleviin tuleviin harjoituksiin. ' +
+      'ÄLÄ muuta sarjamääriä tai prosentteja — perusohjelma säilyy aina puhtaana valmentajan runko-ohjelmana, ja kuorman mukautus tehdään vasta urheilijan pyynnöstä päivän kunnon mukaan.\n\n' +
       'URHEILIJAN PROFIILI:\n' + JSON.stringify(anonProfile) +
       '\n\nTULEVAT HARJOITUKSET:\n' + JSON.stringify(compactWorkouts) +
       '\n\nOHJEET:\n' +
       '1. Kirjoita jokaiseen harjoitukseen tiivis suomenkielinen `ai_muutokset` (1–2 virkettä) siitä, mitä urheilijan kannattaa huomioida oman profiilinsa (vahvuudet, heikkoudet, vammat, ikä/palautuminen, 1RM-suhteet) perusteella.\n' +
-      '2. Lisää JOKAISEEN harjoitukseen 2–3 keskeisimmälle liikkeelle lyhyt, konkreettinen suomenkielinen `ai_note`-vinkki (1 lause, esim. tekniikkapainotus, nostolinja, palautuminen tai kuormanhallinta) — tee tämä aina, vaikka vammoja ei olisi kirjattu. Jos urheilijalla on vammoja/rajoitteita tai hidas palautuminen, voit tarvittaessa antaa `pct_delta` (esim. -5) tai `drop_last_set: true`.\n' +
+      '2. Lisää JOKAISEEN harjoitukseen 2–3 keskeisimmälle liikkeelle lyhyt, konkreettinen suomenkielinen `ai_note`-vinkki (1 lause, esim. tekniikkapainotus, nostolinja, palautuminen tai vinkki kuormanhallintaan — esim. "Jos viimeinen kova sarja on tiukka, voit tehdä sen kakkosena tai käyttää Mukauta AI:lla").\n' +
       '3. Säilytä jokaisen harjoituksen tarkka `program_id` samana kuin syötteessä.\n' +
       '4. Palauta VAIN kelvollinen JSON muodossa:\n' +
-      '{ "workouts": [ { "program_id": "PRG-027", "ai_muutokset": "...", "exercise_notes": [ { "order": 1, "ai_note": "...", "pct_delta": 0, "drop_last_set": false } ] } ] }';
+      '{ "workouts": [ { "program_id": "PRG-027", "ai_muutokset": "...", "exercise_notes": [ { "order": 1, "ai_note": "..." } ] } ] }';
 
     const aiRes = callGeminiJson_(prompt);
     const list = aiRes && aiRes.data && Array.isArray(aiRes.data.workouts) ? aiRes.data.workouts : [];
@@ -2550,21 +2681,8 @@ function generateInitialWorkoutsForAthlete_(athlete) {
         if (n.ai_note) {
           ex.ai_note = sanitizeSheetText_(n.ai_note, 300);
         }
-        const delta = Number(n.pct_delta) || 0;
-        if (delta !== 0 && delta >= -12 && delta <= 5 && Array.isArray(ex.sets)) {
-          ex.sets.forEach(function (s) {
-            const m = String(s.pct || '').match(/(\d+(?:[.,]\d+)?)/);
-            if (!m) return;
-            const basePct = parseFloat(m[1].replace(',', '.'));
-            const nextPct = Math.max(30, Math.min(105, Math.round(basePct + delta)));
-            s.pct = nextPct + '%';
-          });
-        }
-        if (n.drop_last_set === true && Array.isArray(ex.sets) && ex.sets.length > 2) {
-          ex.sets.pop();
-        }
       });
-      // Lasketaan kilot vielä kerran tarkasti 1RM × pct perusteella
+      // Lasketaan kilot tarkasti 1RM × pct perusteella (puhtaasta rungosta)
       recalculateWorkoutJsonWeights_(item.treeni, athlete);
     });
 
