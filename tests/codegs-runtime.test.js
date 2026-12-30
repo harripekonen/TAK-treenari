@@ -403,3 +403,70 @@ test('Seuran kirjasto palauttaa urheilijalle vain Näkyy urheilijoille -merkityt
   const afterDash = post({ action: 'getAthleteDashboard', athlete_id: 'saara', pin_koodi: '111222' });
   assert.equal(afterDash.public_library.programs.length, 0);
 });
+
+test('aiAdjustWorkout tallentaa varmuuskopion + varmuusarvion ja revertAiAdjustWorkout palauttaa alkuperäisen', () => {
+  const { sandbox, post } = createSandbox(defaultSeed());
+  let capturedPrompt = '';
+  sandbox.callGeminiJson_ = (prompt) => {
+    capturedPrompt = prompt;
+    return {
+      model: 'gemini-2.5-flash-lite',
+      data: {
+        ai_muutokset: 'Kevennetty 5 % väsymyksen vuoksi.',
+        varmuus: 'korkea',
+        varmuus_perustelu: 'Tuore treeniloki ja selkeä 1RM-profiili saatavilla.',
+        puuttuvat_tiedot: 'Ei tietoa yöunen laadusta.',
+        treeni_json: {
+          title: 'Harjoitus 27 (Kevennetty)',
+          exercises: [
+            {
+              order: 1,
+              name: 'Tempaus',
+              ref_max: 'tempaus_1rm',
+              coach_note: '',
+              ai_note: 'Pidä nostot terävinä kevennetyllä kuormalla.',
+              sets: [{ reps: '3', pct: '75%', weight_kg: '1' }]
+            }
+          ]
+        }
+      }
+    };
+  };
+
+  const adjRes = post({
+    action: 'aiAdjustWorkout',
+    athlete_id: 'saara',
+    pin_koodi: '111222',
+    workout_id: 'WKT-027-SAARA',
+    reason: 'tired',
+    note: 'Jalassa pientä väsymystä'
+  });
+  assert.equal(adjRes.ok, true);
+  assert.ok(capturedPrompt.includes('puhdas valmentajan runko-ohjelma'));
+  const w = adjRes.workout;
+  // Otsikko pysyy puhtaana alkuperäisenä ja kilot lasketaan tarkasti 67 * 75% = 50 kg
+  assert.equal(w.treeni.title, 'Harjoitus 27');
+  assert.equal(w.treeni.exercises[0].sets[0].pct, '75%');
+  assert.equal(w.treeni.exercises[0].sets[0].weight_kg, '50');
+  // Varmuuskopio ja varmuusmetatiedot tallennettu
+  assert.ok(w.treeni.ai_backup);
+  assert.equal(w.treeni.ai_backup.exercises[0].sets[0].pct, '80%');
+  assert.equal(w.treeni.ai_meta.confidence, 'korkea');
+  assert.equal(w.treeni.ai_meta.data_gaps, 'Ei tietoa yöunen laadusta.');
+  assert.equal(w.treeni.ai_meta.logs_used, 1);
+
+  // Palautus alkuperäiseen tilaan
+  const revRes = post({
+    action: 'revertAiAdjustWorkout',
+    athlete_id: 'saara',
+    pin_koodi: '111222',
+    workout_id: 'WKT-027-SAARA'
+  });
+  assert.equal(revRes.ok, true);
+  const restored = revRes.workout;
+  assert.equal(restored.treeni.title, 'Harjoitus 27');
+  assert.equal(restored.treeni.exercises[0].sets[0].pct, '80%');
+  assert.equal(restored.treeni.exercises[0].sets[0].weight_kg, '54');
+  assert.equal(restored.treeni.ai_backup, undefined);
+  assert.equal(restored.treeni.ai_meta, undefined);
+});

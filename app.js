@@ -531,30 +531,84 @@
       );
       if (!target) throw new Error('Harjoitusta ei löytynyt.');
       const reason = String(req.reason || 'tired');
-      const factor = reason === 'sick' ? 0.90 : 0.93;
+      const factor = reason === 'sick' ? 0.90 : 0.94;
+      const pctDrop = reason === 'sick' ? 8 : 5;
       const treeni = target.treeni || safeParseJson(target.treeni_json) || {};
-      (treeni.exercises || []).forEach((ex) => {
+      const backup = treeni.ai_backup && Array.isArray(treeni.ai_backup.exercises)
+        ? treeni.ai_backup
+        : {
+            title: treeni.title || 'Harjoitus',
+            exercises: JSON.parse(JSON.stringify(treeni.exercises || [])),
+            ai_muutokset: target.ai_muutokset || ''
+          };
+      const baseExercises = JSON.parse(JSON.stringify(backup.exercises || []));
+      baseExercises.forEach((ex) => {
         (ex.sets || []).forEach((s) => {
+          const m = String(s.pct || '').match(/(\d+(?:[.,]\d+)?)/);
+          if (m) {
+            const nextPct = Math.max(40, Math.round(parseFloat(m[1].replace(',', '.')) - pctDrop));
+            s.pct = nextPct + '%';
+          }
           const kg = Number(s.weight_kg);
           if (!isNaN(kg) && kg > 0) s.weight_kg = String(Math.round(kg * factor));
         });
-        ex.ai_note = (ex.ai_note ? ex.ai_note + ' ' : '') + 'Kevennetty päivän kunnon mukaan (demo-AI).';
+        ex.ai_note = 'Mukautettu maltillisesti päivän kunnon mukaan (demo-AI).';
       });
       const reasonLabelMap = {
-        sick: 'Sairastelun jälkeinen paluu (-10 % kuormasta)',
-        long_break: 'Yli viikon tauon jälkeinen pehmeä aloitus (-7 %)',
-        tired: 'Väsynyt päivä (-7 % kuormasta)',
-        high_rpe: 'Korkean rasituksen (RPE) jälkeinen hallittu kevennys (-7 %)',
-        pain: 'Kivun/kolotuksen huomiointi (' + (req.pain_area || 'yleinen') + ', -7 %)'
+        sick: 'Sairastelun jälkeinen paluu (-8 % kuormasta)',
+        long_break: 'Yli viikon tauon jälkeinen pehmeä aloitus (-5 %)',
+        tired: 'Väsynyt päivä (-5 % kuormasta)',
+        high_rpe: 'Korkean rasituksen (RPE) jälkeinen hallittu kevennys (-5 %)',
+        pain: 'Kivun/kolotuksen huomiointi (' + (req.pain_area || 'yleinen') + ', -5 %)'
       };
-      target.ai_muutokset = (reasonLabelMap[reason] || 'Kevennetty päivän kunnon mukaan') + '. Keskity puhtaaseen tekniikkaan.';
-      target.treeni = treeni;
-      target.treeni_json = JSON.stringify(treeni);
+      const nextTreeni = {
+        title: backup.title,
+        exercises: baseExercises,
+        ai_backup: backup,
+        ai_meta: {
+          reason: reason,
+          pain_area: req.pain_area || '',
+          note: req.note || '',
+          confidence: 'keskitaso',
+          confidence_reason: 'Perustuu viimeisimpiin treenilokeihin, profiiliin ja valittuun päivän kuntoon (demo).',
+          data_gaps: req.note ? '' : 'Ei tarkempaa sanallista kuvausta päivän tuntemuksista.',
+          logs_used: (db.logs || []).filter((l) => l.athlete_id === user.athlete_id).length,
+          model: 'demo-flash-lite',
+          adjusted_at: new Date().toISOString()
+        }
+      };
+      target.ai_muutokset = (reasonLabelMap[reason] || 'Mukautettu päivän kunnon mukaan') + '. Keskity puhtaaseen tekniikkaan.';
+      target.treeni = nextTreeni;
+      target.treeni_json = JSON.stringify(nextTreeni);
       saveDemoDb(db);
       const workouts = db.workouts.filter(
         (w) => w.athlete_id === user.athlete_id && String(w.tila).toLowerCase() === 'julkaistu'
       );
       return { ok: true, workout: target, workouts: workouts, model_used: 'demo-flash-lite' };
+    }
+
+    if (req.action === 'revertAiAdjustWorkout') {
+      const wId = String(req.workout_id || '').trim();
+      const target = (db.workouts || []).find(
+        (w) => w.workout_id === wId && String(w.athlete_id || '').toLowerCase() === user.athlete_id.toLowerCase()
+      );
+      if (!target) throw new Error('Harjoitusta ei löytynyt.');
+      const treeni = target.treeni || safeParseJson(target.treeni_json) || {};
+      if (!treeni.ai_backup || !Array.isArray(treeni.ai_backup.exercises)) {
+        throw new Error('Alkuperäistä versiota ei ole tallennettuna.');
+      }
+      const restored = {
+        title: treeni.ai_backup.title || treeni.title || 'Harjoitus',
+        exercises: treeni.ai_backup.exercises
+      };
+      target.ai_muutokset = treeni.ai_backup.ai_muutokset || '';
+      target.treeni = restored;
+      target.treeni_json = JSON.stringify(restored);
+      saveDemoDb(db);
+      const workouts = db.workouts.filter(
+        (w) => w.athlete_id === user.athlete_id && String(w.tila).toLowerCase() === 'julkaistu'
+      );
+      return { ok: true, workout: target, workouts: workouts };
     }
 
     function recalculateDemoWorkouts(athleteId, changedMap) {
@@ -1564,6 +1618,97 @@
     };
   }
 
+  function parseSetPctNum(pctStr) {
+    const m = String(pctStr || '').match(/(\d+(?:[.,]\d+)?)/);
+    if (!m) return null;
+    const v = parseFloat(m[1].replace(',', '.'));
+    return isNaN(v) ? null : v;
+  }
+
+  function parseSetKgNum(kgStr) {
+    const m = String(kgStr || '').match(/(\d+(?:[.,]\d+)?)/);
+    if (!m) return null;
+    const v = parseFloat(m[1].replace(',', '.'));
+    return isNaN(v) ? null : v;
+  }
+
+  function computeAiAdjustmentDiff(origExercises, currExercises) {
+    const origList = Array.isArray(origExercises) ? origExercises : [];
+    const currList = Array.isArray(currExercises) ? currExercises : [];
+    let origSetsTotal = 0;
+    let currSetsTotal = 0;
+    let origPctSum = 0;
+    let origPctCount = 0;
+    let currPctSum = 0;
+    let currPctCount = 0;
+    const rows = [];
+
+    const maxLen = Math.max(origList.length, currList.length);
+    for (let i = 0; i < maxLen; i++) {
+      const oEx = origList[i] || null;
+      const cEx = currList[i] || null;
+      const oSets = oEx && Array.isArray(oEx.sets) ? oEx.sets : [];
+      const cSets = cEx && Array.isArray(cEx.sets) ? cEx.sets : [];
+      origSetsTotal += oSets.length;
+      currSetsTotal += cSets.length;
+
+      let oPeakPct = null;
+      let oPeakKg = null;
+      oSets.forEach((s) => {
+        const p = parseSetPctNum(s.pct);
+        if (p !== null) {
+          origPctSum += p;
+          origPctCount++;
+          if (oPeakPct === null || p > oPeakPct) oPeakPct = p;
+        }
+        const k = parseSetKgNum(s.weight_kg);
+        if (k !== null && (oPeakKg === null || k > oPeakKg)) oPeakKg = k;
+      });
+
+      let cPeakPct = null;
+      let cPeakKg = null;
+      cSets.forEach((s) => {
+        const p = parseSetPctNum(s.pct);
+        if (p !== null) {
+          currPctSum += p;
+          currPctCount++;
+          if (cPeakPct === null || p > cPeakPct) cPeakPct = p;
+        }
+        const k = parseSetKgNum(s.weight_kg);
+        if (k !== null && (cPeakKg === null || k > cPeakKg)) cPeakKg = k;
+      });
+
+      const setsChanged = oSets.length !== cSets.length;
+      const pctChanged = oPeakPct !== cPeakPct;
+      const kgChanged = oPeakKg !== cPeakKg;
+      const repsChanged = JSON.stringify(oSets.map((s) => s.reps)) !== JSON.stringify(cSets.map((s) => s.reps));
+
+      if (setsChanged || pctChanged || kgChanged || repsChanged) {
+        rows.push({
+          name: (cEx && cEx.name) || (oEx && oEx.name) || ('Liike ' + (i + 1)),
+          origSets: oSets.length,
+          currSets: cSets.length,
+          origPeakPct: oPeakPct !== null ? Math.round(oPeakPct) : null,
+          currPeakPct: cPeakPct !== null ? Math.round(cPeakPct) : null,
+          origPeakKg: oPeakKg !== null ? Math.round(oPeakKg) : null,
+          currPeakKg: cPeakKg !== null ? Math.round(cPeakKg) : null
+        });
+      }
+    }
+
+    const avgPctDelta = (origPctCount > 0 && currPctCount > 0)
+      ? Math.round((currPctSum / currPctCount) - (origPctSum / origPctCount))
+      : null;
+
+    return {
+      origSetsTotal: origSetsTotal,
+      currSetsTotal: currSetsTotal,
+      setsDelta: currSetsTotal - origSetsTotal,
+      avgPctDelta: avgPctDelta,
+      rows: rows
+    };
+  }
+
   function renderReadinessAndCadenceHtml(logs, orderedWorkouts, activeWorkout) {
     const sig = evaluateReadinessAndCadence(logs, orderedWorkouts);
     let alertsHtml = '';
@@ -1782,11 +1927,15 @@
     }
 
     // Hero-kortti
+    const hasAiBackup = Boolean(workoutData.ai_backup && Array.isArray(workoutData.ai_backup.exercises));
     html +=
       '<article class="workout-hero">' +
         '<div class="workout-hero-top">' +
           '<h2>' + escapeHtml(workoutData.title || activeWorkout.workout_id) + '</h2>' +
-          '<span class="badge badge-green">' + escapeHtml(activeWorkout.tila || 'Julkaistu') + '</span>' +
+          '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
+            (hasAiBackup ? '<span class="badge badge-amber">AI-mukautettu</span>' : '') +
+            '<span class="badge badge-green">' + escapeHtml(activeWorkout.tila || 'Julkaistu') + '</span>' +
+          '</div>' +
         '</div>' +
         '<div class="workout-hero-meta tabular">' +
           '<span>Tunnus: ' + escapeHtml(activeWorkout.workout_id) + '</span>' +
@@ -1813,12 +1962,77 @@
         '</section>';
     }
 
-    // Oletuksena suljettu AI-muutokset -haitari (accordion)
-    if (activeWorkout.ai_muutokset) {
+    // Jos treeniä on mukautettu AI:lla: näytä tarkka ennen -> jälkeen -erittely, varmuus ja palautusnappi
+    if (hasAiBackup) {
+      const diff = computeAiAdjustmentDiff(workoutData.ai_backup.exercises || [], exercises || []);
+      const meta = workoutData.ai_meta || {};
+      const confKey = String(meta.confidence || 'keskitaso').toLowerCase();
+      const confMap = {
+        korkea: { label: 'Varmuus: Korkea', cls: 'badge-green' },
+        keskitaso: { label: 'Varmuus: Keskitaso', cls: 'badge-amber' },
+        matala: { label: 'Varmuus: Matala', cls: 'badge-red' }
+      };
+      const confInfo = confMap[confKey] || confMap.keskitaso;
+      const setsDeltaTxt = diff.setsDelta === 0
+        ? diff.currSetsTotal + ' sarjaa (ei muutosta)'
+        : diff.origSetsTotal + ' → ' + diff.currSetsTotal + ' sarjaa (' + (diff.setsDelta > 0 ? '+' : '') + diff.setsDelta + ')';
+      const pctDeltaTxt = diff.avgPctDelta !== null
+        ? 'Keskikuorma: ' + (diff.avgPctDelta > 0 ? '+' : '') + diff.avgPctDelta + ' %-yks.'
+        : '';
+
+      html +=
+        '<section class="ai-diff-card">' +
+          '<div class="ai-diff-head">' +
+            '<div class="ai-diff-title-wrap">' +
+              iconSpark() +
+              '<strong>AI-mukautuksen yhteenveto</strong>' +
+              '<span class="badge ' + confInfo.cls + '">' + confInfo.label + '</span>' +
+            '</div>' +
+            '<button type="button" id="revert-ai-adjust-btn" class="btn btn-sm btn-secondary">Palauta alkuperäinen</button>' +
+          '</div>' +
+          '<div class="ai-diff-metrics tabular">' +
+            '<span>Sarjat: <strong>' + escapeHtml(setsDeltaTxt) + '</strong></span>' +
+            (pctDeltaTxt ? '<span>' + escapeHtml(pctDeltaTxt) + '</span>' : '') +
+            (meta.logs_used !== undefined ? '<span>Lokeja pohjalla: ' + Number(meta.logs_used) + ' kpl</span>' : '') +
+          '</div>' +
+          (activeWorkout.ai_muutokset
+            ? '<p class="ai-diff-summary">' + escapeHtml(activeWorkout.ai_muutokset) + '</p>'
+            : '') +
+          (meta.confidence_reason
+            ? '<div class="ai-diff-meta-line"><strong>Perustelu:</strong> ' + escapeHtml(meta.confidence_reason) + '</div>'
+            : '') +
+          (meta.data_gaps
+            ? '<div class="ai-diff-meta-line ai-diff-gap"><strong>Puuttuva tieto / oletukset:</strong> ' + escapeHtml(meta.data_gaps) + '</div>'
+            : '') +
+          (diff.rows.length
+            ? '<details class="ai-diff-details">' +
+                '<summary>Näytä muutokset liikkeittäin (' + diff.rows.length + ')</summary>' +
+                '<ul class="ai-diff-list tabular">' +
+                  diff.rows.map((r) => {
+                    const parts = [];
+                    if (r.origSets !== r.currSets) {
+                      parts.push('sarjat ' + r.origSets + ' → ' + r.currSets);
+                    }
+                    if (r.origPeakPct !== null && r.currPeakPct !== null && (r.origPeakPct !== r.currPeakPct || r.origPeakKg !== r.currPeakKg)) {
+                      parts.push(
+                        'huippu ' + r.origPeakPct + '%' + (r.origPeakKg ? ' (' + r.origPeakKg + ' kg)' : '') +
+                        ' → ' + r.currPeakPct + '%' + (r.currPeakKg ? ' (' + r.currPeakKg + ' kg)' : '')
+                      );
+                    } else if (r.origPeakKg && r.currPeakKg && r.origPeakKg !== r.currPeakKg) {
+                      parts.push('huippu ' + r.origPeakKg + ' kg → ' + r.currPeakKg + ' kg');
+                    }
+                    return '<li><strong>' + escapeHtml(r.name) + ':</strong> ' + escapeHtml(parts.join(' · ') || 'toistoja/kuormaa säädetty') + '</li>';
+                  }).join('') +
+                '</ul>' +
+              '</details>'
+            : '') +
+        '</section>';
+    } else if (activeWorkout.ai_muutokset) {
+      // Koskematon perusohjelma: oletuksena suljettu AI-vinkit -haitari
       html +=
         '<details class="ai-summary-card ai-summary-accordion">' +
           '<summary class="ai-summary-head">' +
-            '<span class="ai-summary-head-left">' + iconSpark() + '<span>AI-yksilöinti tähän harjoitukseen</span></span>' +
+            '<span class="ai-summary-head-left">' + iconSpark() + '<span>AI-vinkit tähän harjoitukseen (perusohjelma)</span></span>' +
             '<span class="ai-summary-chevron" aria-hidden="true">' + iconChevron() + '</span>' +
           '</summary>' +
           '<p>' + escapeHtml(activeWorkout.ai_muutokset) + '</p>' +
@@ -3393,6 +3607,31 @@
         triggerAiWorkoutAdjust(r, '', note, days, btn);
       });
     });
+
+    const revertAiBtn = document.getElementById('revert-ai-adjust-btn');
+    if (revertAiBtn) {
+      revertAiBtn.addEventListener('click', async () => {
+        const origText = revertAiBtn.textContent;
+        revertAiBtn.disabled = true;
+        revertAiBtn.textContent = 'Palautetaan…';
+        try {
+          const res = await apiCall('revertAiAdjustWorkout', {
+            workout_id: activeWorkout.workout_id
+          });
+          if (Array.isArray(res.workouts)) {
+            state.workouts = res.workouts;
+          }
+          delete state.setProgress[activeWorkout.workout_id];
+          saveJsonStorage(localStorage, STORAGE_KEYS.SET_PROGRESS, state.setProgress);
+          showToast('Alkuperäinen harjoitus palautettu!', 'success');
+          renderWorkoutsPanel();
+        } catch (err) {
+          showToast(err.message || 'Palautus epäonnistui.', 'error');
+          revertAiBtn.disabled = false;
+          revertAiBtn.textContent = origText;
+        }
+      });
+    }
 
     const aiAdjustForm = document.getElementById('ai-adjust-form');
     if (aiAdjustForm) {
