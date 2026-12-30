@@ -1574,9 +1574,9 @@
         '<div class="smart-signal-card is-warn">' +
           '<div class="smart-signal-body">' +
             '<strong>Tauko edellisestä treenistä (' + sig.daysSinceLast + ' pv)</strong>' +
-            '<p class="small">Yli viikon tauon jälkeen suositellaan kevyempää aloitusta (−5…−8 % tai viimeinen kova sarja pois), jotta paluu salille on teknisesti puhdas.</p>' +
+            '<p class="small">Yli viikon tauon jälkeen suositellaan hallittua paluuta (−5…−8 % tai viimeinen kova sarja pois), jotta tekniikka pysyy puhtaana.</p>' +
           '</div>' +
-          '<button type="button" class="btn btn-sm btn-primary" data-quick-ai-reason="long_break" data-quick-ai-days="' + sig.daysSinceLast + '">Kevennä AI:lla</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" data-quick-ai-reason="long_break" data-quick-ai-days="' + sig.daysSinceLast + '">Mukauta AI:lla</button>' +
         '</div>';
     }
 
@@ -1589,9 +1589,9 @@
         '<div class="smart-signal-card is-warn">' +
           '<div class="smart-signal-body">' +
             '<strong>Kova rasitus / huomio viime treenissä</strong>' +
-            '<p class="small">Viime lokissa: ' + escapeHtml(detail) + '. Haluatko keventää tätä harjoitusta hallitusti?</p>' +
+            '<p class="small">Viime lokissa: ' + escapeHtml(detail) + '. Haluatko mukauttaa tätä harjoitusta tilanteen mukaan?</p>' +
           '</div>' +
-          '<button type="button" class="btn btn-sm btn-primary" data-quick-ai-reason="high_rpe" data-quick-ai-note="' + escapeHtml(detail) + '">Kevennä AI:lla</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" data-quick-ai-reason="high_rpe" data-quick-ai-note="' + escapeHtml(detail) + '">Mukauta AI:lla</button>' +
         '</div>';
     }
 
